@@ -1,482 +1,532 @@
-import {
-    API,
-    CharacteristicEventTypes,
-    CharacteristicGetCallback,
-    CharacteristicSetCallback,
-    CharacteristicValue,
-    Logger,
-    PlatformAccessory,
-    Service,
-} from 'homebridge';
+import type { CharacteristicValue, PlatformAccessory, Service } from 'homebridge';
 
-import { Authentication, PhilipsTV, PhilipsTVConfig } from '@konradknitter/philipsandroidtv';
-import PhilipsTVChannels from './PhilipsTVChannels';
+import { AMBILIGHT_STYLES } from './ambilight.js';
+import { type Application, type Channel, PhilipsTVClient } from './api/PhilipsTVClient.js';
+import type { TVConfig } from './config.js';
+import type { PhilipsAndroidTVPlatform } from './PhilipsTVPlatform.js';
+import { MAX_INPUT_SOURCES, PLUGIN_NAME, POLL_INTERVAL_MS } from './settings.js';
 
-export interface PhilipsTVPluginConfig {
-    debug: boolean;
-    name: string;
-    ip: string;
-    mac: string;
-    apiVersion: number;
-    wakeUntilAPIReadyCounter: number;
-    apiUser: string;
-    apiPass: string;
-    alternatingPlayPause: boolean;
-    broadcastIP: string;
-    channels: {
-        useFavorites: boolean;
-        favoriteListId: number;
-        includeAll: boolean;
-        channels: Array<string>;
-    };
-    apps: Array<string>;
-    wakeOnLanRequests: number;
-    wakeOnLanTimeout: number;
-}
+// Package names reported by /activities/current while the TV tuner is in the foreground.
+const TUNER_PACKAGES = new Set(['NA', 'org.droidtv.zapster', 'org.droidtv.playtv']);
+
+type Input =
+  | { identifier: number; name: string; kind: 'app'; application: Application }
+  | { identifier: number; name: string; kind: 'channel'; channel: Channel };
 
 export class PhilipsTVAccessory {
-    private readonly accessory: PlatformAccessory;
-    private readonly api: API;
-    private readonly config: PhilipsTVPluginConfig;
-    private readonly channels: PhilipsTVChannels;
-    private readonly log: Logger;
-    private apps = {};
-    private configuredApps = {};
-    private tvService?: Service;
-    private tvSpeaker?: Service;
-    private informationService?: Service;
-    private tv: PhilipsTV;
+  readonly client: PhilipsTVClient;
+  private readonly log: PhilipsAndroidTVPlatform['log'];
+  private readonly hap: PhilipsAndroidTVPlatform['api']['hap'];
 
-    private lastPlayPause = 'Play';
+  private tvService?: Service;
+  private speakerService?: Service;
+  private muteSwitch?: Service;
+  private volumeLightbulb?: Service;
+  private ambilightLight?: Service;
+  private ambilightSwitches = new Map<string, Service>();
+  private inputs: Input[] = [];
+  private pollTimer?: NodeJS.Timeout;
+  private refreshTimer?: NodeJS.Timeout;
+  private polling = false;
+  // While the TV is switching power, polls may still report the old state; ignore them until this time.
+  private powerTransitionUntil = 0;
 
-    private on = false;
-    private responsive = false;
-    private volume = 0;
-    private lastPositiveVolume = 0;
-    private currentApp = {
-        component: {
-            packageName: '',
-        },
+  private reachable = true;
+  private active = false;
+  private volume = 0;
+  // Tracked locally: the Mute key toggles whatever output is active, and the API's `muted` flag only covers the TV speakers.
+  private muted = false;
+  private activeIdentifier = 0;
+  private ambilightOn = false;
+  private ambilightBrightness = 100;
+  private ambilightStyle = '';
+  private ambilightHue = 0;
+  private ambilightSaturation = 0;
+  private ambilightColorTimer?: NodeJS.Timeout;
+  private lastPlayPause: 'Play' | 'Pause' = 'Play';
+
+  constructor(
+    private readonly platform: PhilipsAndroidTVPlatform,
+    private readonly config: TVConfig,
+  ) {
+    this.log = platform.log;
+    this.hap = platform.api.hap;
+    this.client = new PhilipsTVClient(config.ip, { user: config.apiUser, pass: config.apiPass }, {
+      apiVersion: config.apiVersion,
+      mac: config.mac,
+      broadcastAddress: config.broadcastIP,
+      wakeOnLanRequests: config.wakeOnLanRequests,
+      wakeOnLanTimeout: config.wakeOnLanTimeout,
+    });
+  }
+
+  /**
+   * Reads apps and channels from the TV, builds the Television accessory and publishes it as an external accessory.
+   * Television accessories must be published externally (one per bridge-less HAP server) to show up correctly in the Home app.
+   */
+  async publish(): Promise<void> {
+    const { Categories, uuid } = this.hap;
+    const accessory = new this.platform.api.platformAccessory(this.config.name, uuid.generate(this.config.name), Categories.TELEVISION);
+
+    let model = 'Android TV';
+    try {
+      this.logInfo('Connecting to TV');
+      await this.client.withWake(() => this.client.getPowerState(), this.config.wakeUntilAPIReadyCounter);
+      const system = await this.client.getSystem();
+      if (typeof system.name === 'string') {
+        model = system.name;
+      }
+      this.inputs = await this.loadInputs();
+    } catch (error) {
+      this.logError('Could not read apps and channels from TV; publishing without input sources', error);
+    }
+
+    accessory.getService(this.hap.Service.AccessoryInformation)!
+      .setCharacteristic(this.hap.Characteristic.Manufacturer, 'Philips')
+      .setCharacteristic(this.hap.Characteristic.Model, model)
+      .setCharacteristic(this.hap.Characteristic.SerialNumber, this.config.mac ?? this.config.ip);
+
+    this.setupTelevision(accessory);
+    this.setupSpeaker(accessory);
+    for (const input of this.inputs) {
+      this.setupInputSource(accessory, input);
+    }
+
+    this.platform.api.publishExternalAccessories(PLUGIN_NAME, [accessory]);
+    this.logInfo(`Published with ${this.inputs.length} input source(s)`);
+
+    await this.poll();
+    this.pollTimer = setInterval(() => void this.poll(), POLL_INTERVAL_MS);
+  }
+
+  shutdown() {
+    clearInterval(this.pollTimer);
+    clearTimeout(this.refreshTimer);
+    clearTimeout(this.ambilightColorTimer);
+    this.client.destroy();
+  }
+
+  private async loadInputs(): Promise<Input[]> {
+    const inputs: Input[] = [];
+    let identifier = 1;
+
+    if (this.config.apps.length > 0) {
+      const applications = await this.client.getApplications();
+      for (const label of this.config.apps) {
+        const application = applications.find(app => app.label === label);
+        if (application) {
+          inputs.push({ identifier: identifier++, name: label, kind: 'app', application });
+        } else {
+          this.logWarn(`Application "${label}" not found on TV. Available: ${applications.map(app => app.label).join(', ')}`);
+        }
+      }
+    }
+
+    const { includeAll, useFavorites, favoriteListId, channels: channelNames } = this.config.channels;
+    if (includeAll || useFavorites || channelNames.length > 0) {
+      const channels = await this.client.getChannels();
+      let selected: Channel[];
+      if (includeAll) {
+        selected = channels;
+      } else if (useFavorites) {
+        const favorites = await this.client.getFavoriteChannelIds(favoriteListId);
+        selected = channels.filter(channel => favorites.has(String(channel.ccid)));
+        if (selected.length === 0) {
+          this.logWarn(`Favorites list "${favoriteListId}" is empty`);
+        }
+      } else {
+        selected = channelNames
+          .map(name => channels.find(channel => channel.name === name) ?? (this.logWarn(`Channel "${name}" not found on TV`), undefined))
+          .filter(channel => channel !== undefined);
+      }
+
+      for (const channel of selected) {
+        inputs.push({ identifier: identifier++, name: channel.name, kind: 'channel', channel });
+      }
+    }
+
+    if (inputs.length > MAX_INPUT_SOURCES) {
+      this.logWarn(`${inputs.length} input sources configured but HomeKit supports at most ${MAX_INPUT_SOURCES}; `
+        + 'the rest are ignored. Use favorites or an explicit channel list instead of "includeAll".');
+      return inputs.slice(0, MAX_INPUT_SOURCES);
+    }
+    return inputs;
+  }
+
+  private setupTelevision(accessory: PlatformAccessory) {
+    const { Characteristic, Service } = this.hap;
+    const service = accessory.addService(Service.Television, this.config.name);
+    this.tvService = service;
+
+    service.setCharacteristic(Characteristic.ConfiguredName, this.config.name);
+    service.setCharacteristic(Characteristic.SleepDiscoveryMode, Characteristic.SleepDiscoveryMode.ALWAYS_DISCOVERABLE);
+
+    service.getCharacteristic(Characteristic.Active)
+      .onGet(() => (this.active ? Characteristic.Active.ACTIVE : Characteristic.Active.INACTIVE))
+      .onSet(this.setActive.bind(this));
+
+    service.getCharacteristic(Characteristic.ActiveIdentifier)
+      .onGet(() => this.activeIdentifier)
+      .onSet(this.setActiveIdentifier.bind(this));
+
+    service.getCharacteristic(Characteristic.RemoteKey)
+      .onSet(this.sendRemoteKey.bind(this));
+
+    // Shows "View TV Settings" on the TV's page in the Home app; the Adjust key opens the TV's settings menu.
+    service.getCharacteristic(Characteristic.PowerModeSelection)
+      .onSet(() => this.run('open TV settings', () => this.client.sendKey('Adjust')));
+  }
+
+  private setupSpeaker(accessory: PlatformAccessory) {
+    const { Characteristic, Service } = this.hap;
+    const service = accessory.addService(Service.TelevisionSpeaker, `${this.config.name} Speaker`, 'speaker');
+    this.speakerService = service;
+
+    service
+      .setCharacteristic(Characteristic.Active, Characteristic.Active.ACTIVE)
+      .setCharacteristic(Characteristic.VolumeControlType, Characteristic.VolumeControlType.ABSOLUTE);
+
+    service.getCharacteristic(Characteristic.Mute)
+      .onGet(() => this.muted)
+      .onSet(this.setMute.bind(this));
+
+    service.getCharacteristic(Characteristic.Volume)
+      .onGet(() => this.volume)
+      .onSet(this.setVolume.bind(this));
+
+    service.getCharacteristic(Characteristic.VolumeSelector)
+      .onSet(async value => {
+        // Keys follow the TV's active audio output (speakers, headphone jack, ...), like the physical remote does.
+        await this.run('change volume', () =>
+          this.client.sendKey(value === Characteristic.VolumeSelector.INCREMENT ? 'VolumeUp' : 'VolumeDown'));
+        // Volume keys also unmute the TV.
+        this.updateMuted(false);
+      });
+
+    this.tvService!.addLinkedService(service);
+  }
+
+  private setupInputSource(accessory: PlatformAccessory, input: Input) {
+    const { Characteristic, Service } = this.hap;
+    const service = accessory.addService(Service.InputSource, input.name, `input-${input.identifier}`);
+
+    service
+      .setCharacteristic(Characteristic.Identifier, input.identifier)
+      .setCharacteristic(Characteristic.ConfiguredName, input.name)
+      .setCharacteristic(Characteristic.IsConfigured, Characteristic.IsConfigured.CONFIGURED)
+      .setCharacteristic(Characteristic.InputSourceType,
+        input.kind === 'app' ? Characteristic.InputSourceType.APPLICATION : Characteristic.InputSourceType.TUNER)
+      .setCharacteristic(Characteristic.CurrentVisibilityState, Characteristic.CurrentVisibilityState.SHOWN);
+
+    this.tvService!.addLinkedService(service);
+  }
+
+  /**
+   * Binds an optional Switch service (from a separate bridged accessory) to the TV's mute state.
+   */
+  bindMuteSwitch(service: Service) {
+    this.muteSwitch = service;
+    service.getCharacteristic(this.hap.Characteristic.On)
+      .onGet(() => this.muted)
+      .onSet(this.setMute.bind(this));
+  }
+
+  /**
+   * Binds an optional Lightbulb service (from a separate bridged accessory) to the TV volume; On mirrors "not muted".
+   */
+  bindVolumeLightbulb(service: Service) {
+    this.volumeLightbulb = service;
+    service.getCharacteristic(this.hap.Characteristic.On)
+      .onGet(() => !this.muted)
+      .onSet(value => this.setMute(!value));
+    service.getCharacteristic(this.hap.Characteristic.Brightness)
+      .onGet(() => this.volume)
+      .onSet(this.setVolume.bind(this));
+  }
+
+  /**
+   * Binds an optional Lightbulb service (from a separate bridged accessory) to the TV's Ambilight,
+   * plus one Switch per selectable style. The switches behave like radio buttons.
+   */
+  bindAmbilight(service: Service, styleSwitches: Map<string, Service>) {
+    this.ambilightLight = service;
+    this.ambilightSwitches = styleSwitches;
+    for (const [style, styleSwitch] of styleSwitches) {
+      styleSwitch.getCharacteristic(this.hap.Characteristic.On)
+        .onGet(() => this.ambilightOn && this.ambilightStyle === style)
+        .onSet(value => this.setAmbilightStyle(style, value as boolean));
+    }
+    service.getCharacteristic(this.hap.Characteristic.On)
+      .onGet(() => this.ambilightOn)
+      .onSet(async value => {
+        this.ambilightOn = value as boolean;
+        await this.run(this.ambilightOn ? 'turn on Ambilight' : 'turn off Ambilight', () => this.client.setAmbilightPower(this.ambilightOn));
+      });
+    service.getCharacteristic(this.hap.Characteristic.Brightness)
+      .onGet(() => this.ambilightBrightness)
+      .onSet(async value => {
+        this.ambilightBrightness = value as number;
+        await this.run('set Ambilight brightness', () => this.client.setAmbilightBrightness(this.ambilightBrightness));
+      });
+    service.getCharacteristic(this.hap.Characteristic.Hue)
+      .onGet(() => this.ambilightHue)
+      .onSet(value => {
+        this.ambilightHue = value as number;
+        this.scheduleAmbilightColor();
+      });
+    service.getCharacteristic(this.hap.Characteristic.Saturation)
+      .onGet(() => this.ambilightSaturation)
+      .onSet(value => {
+        this.ambilightSaturation = value as number;
+        this.scheduleAmbilightColor();
+      });
+  }
+
+  /**
+   * The Home app writes Hue and Saturation separately when a colour is picked; apply them to the TV as one change.
+   */
+  private scheduleAmbilightColor() {
+    clearTimeout(this.ambilightColorTimer);
+    this.ambilightColorTimer = setTimeout(() => {
+      this.run('set Ambilight colour', async () => {
+        await this.client.setAmbilightColor(this.ambilightHue, this.ambilightSaturation);
+        if (!await this.client.getAmbilightPower()) {
+          await this.client.setAmbilightPower(true);
+        }
+        // A fixed colour is not one of the selectable styles, so all style switches turn off.
+        this.updateAmbilight(true, undefined, (await this.client.getAmbilightState()).style);
+      }).catch(() => undefined);
+    }, 100);
+  }
+
+  // ---- HomeKit handlers ----
+
+  private async setAmbilightStyle(style: string, on: boolean) {
+    if (on) {
+      await this.run(`set Ambilight to ${AMBILIGHT_STYLES[style]}`, async () => {
+        await this.client.setAmbilightStyle(style);
+        if (!await this.client.getAmbilightPower()) {
+          await this.client.setAmbilightPower(true);
+        }
+      });
+      this.updateAmbilight(true, undefined, style);
+    } else if (this.ambilightOn && this.ambilightStyle === style) {
+      await this.run('turn off Ambilight', () => this.client.setAmbilightPower(false));
+      this.updateAmbilight(false);
+    }
+  }
+
+  private async setActive(value: CharacteristicValue) {
+    const on = value === this.hap.Characteristic.Active.ACTIVE;
+    if (on === this.active) {
+      return;
+    }
+    this.logInfo(on ? 'Turning on' : 'Turning off');
+    this.active = on;
+    this.powerTransitionUntil = Date.now() + 15_000;
+    // Waking the TV can take a long time; don't hold the HomeKit request open while it happens.
+    this.run(on ? 'turn on' : 'turn off', () => (on ? this.client.turnOn(this.config.wakeUntilAPIReadyCounter) : this.client.setPowerState(false)))
+      .then(() => this.refreshSoon(), () => undefined);
+  }
+
+  private async setActiveIdentifier(value: CharacteristicValue) {
+    const input = this.inputs.find(candidate => candidate.identifier === value);
+    if (!input) {
+      return;
+    }
+    this.logInfo(`Switching to ${input.kind} "${input.name}"`);
+    this.activeIdentifier = input.identifier;
+    await this.run(`switch to "${input.name}"`, () =>
+      input.kind === 'app' ? this.client.launchApplication(input.application) : this.client.launchChannel(input.channel));
+    this.refreshSoon();
+  }
+
+  private async setVolume(value: CharacteristicValue) {
+    this.volume = value as number;
+    await this.run('set volume', () => this.client.setVolumePercentage(this.volume));
+  }
+
+  private async setMute(value: CharacteristicValue) {
+    const muted = value as boolean;
+    if (muted === this.muted) {
+      return;
+    }
+    await this.run(muted ? 'mute' : 'unmute', () => this.client.sendKey('Mute'));
+    this.updateMuted(muted);
+  }
+
+  private updateMuted(muted: boolean) {
+    const { Characteristic } = this.hap;
+    this.muted = muted;
+    this.speakerService?.updateCharacteristic(Characteristic.Mute, muted);
+    this.muteSwitch?.updateCharacteristic(Characteristic.On, muted);
+    this.volumeLightbulb?.updateCharacteristic(Characteristic.On, !muted);
+  }
+
+  private async sendRemoteKey(value: CharacteristicValue) {
+    const { RemoteKey } = this.hap.Characteristic;
+    // https://github.com/eslavnov/pylips/wiki/Input-key-(POST)
+    const keys: Partial<Record<number, string>> = {
+      [RemoteKey.REWIND]: 'Rewind',
+      [RemoteKey.FAST_FORWARD]: 'FastForward',
+      [RemoteKey.NEXT_TRACK]: 'Next',
+      [RemoteKey.PREVIOUS_TRACK]: 'Previous',
+      [RemoteKey.ARROW_UP]: 'CursorUp',
+      [RemoteKey.ARROW_DOWN]: 'CursorDown',
+      [RemoteKey.ARROW_LEFT]: 'CursorLeft',
+      [RemoteKey.ARROW_RIGHT]: 'CursorRight',
+      [RemoteKey.SELECT]: 'Confirm',
+      [RemoteKey.BACK]: 'Back',
+      [RemoteKey.EXIT]: 'Exit',
+      [RemoteKey.PLAY_PAUSE]: 'PlayPause',
+      [RemoteKey.INFORMATION]: 'Home',
     };
 
-    private currentChannel = {
-        channel: {
-            name: '',
-        },
-    };
-
-    constructor(log: Logger, api: API, accessory: PlatformAccessory, config: PhilipsTVPluginConfig) {
-        this.accessory = accessory;
-        this.api = api;
-        this.config = config;
-        this.log = log;
-        this.channels = new PhilipsTVChannels;
-
-        const auth: Authentication = {
-            user: config.apiUser,
-            pass: config.apiPass,
-            sendImmediately: false,
-        };
-
-        const tvConfig: PhilipsTVConfig = {
-            apiVersion: 6,
-            wakeUntilAPIReadyCounter: 100,
-            broadcastIP: '255.255.255.255',
-            wakeOnLanRequests: 1,
-            wakeOnLanTimeout: 1000,
-        };
-
-        if (this.config.apiVersion) {
-            tvConfig.apiVersion = this.config.apiVersion;
-        }
-
-        if (this.config.wakeUntilAPIReadyCounter) {
-            tvConfig.wakeUntilAPIReadyCounter = this.config.wakeUntilAPIReadyCounter;
-        }
-
-        if (this.config.broadcastIP) {
-            tvConfig.broadcastIP = this.config.broadcastIP;
-        }
-
-        this.tv = new PhilipsTV(config.ip, config.mac, auth, tvConfig);
+    let key = keys[value as number];
+    if (value === RemoteKey.PLAY_PAUSE && this.config.alternativePlayPause) {
+      this.lastPlayPause = this.lastPlayPause === 'Play' ? 'Pause' : 'Play';
+      key = this.lastPlayPause;
     }
 
-    getSupportingServices() {
-        return [this.tvService, this.tvSpeaker];
+    if (!key) {
+      this.logWarn(`Unsupported remote key ${value}`);
+      return;
+    }
+    await this.run(`send key ${key}`, () => this.client.sendKey(key));
+  }
+
+  // ---- State polling ----
+
+  /**
+   * Polls shortly after a command so HomeKit reflects the result without waiting for the next regular poll.
+   */
+  private refreshSoon(delay = 1000) {
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => void this.poll(), delay);
+  }
+
+  private async poll() {
+    if (this.polling) {
+      return;
+    }
+    this.polling = true;
+    try {
+      await this.pollOnce();
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  private async pollOnce() {
+    const { Characteristic } = this.hap;
+    const inPowerTransition = Date.now() < this.powerTransitionUntil;
+    try {
+      const { powerstate } = await this.client.getPowerState();
+      if (!this.reachable) {
+        this.logInfo('TV is reachable again');
+        this.reachable = true;
+      }
+
+      const active = powerstate === 'On';
+      if (active === this.active) {
+        this.powerTransitionUntil = 0;
+      } else if (!inPowerTransition) {
+        this.logInfo(active ? 'TV turned on' : 'TV turned off');
+        this.active = active;
+      }
+      this.tvService?.updateCharacteristic(Characteristic.Active, this.active ? Characteristic.Active.ACTIVE : Characteristic.Active.INACTIVE);
+      if (!active) {
+        this.updateAmbilight(false);
+        return;
+      }
+
+      const volume = await this.client.getVolume();
+      this.volume = this.client.toPercentage(volume);
+      this.speakerService?.updateCharacteristic(Characteristic.Volume, this.volume);
+      this.volumeLightbulb?.updateCharacteristic(Characteristic.Brightness, this.volume);
+
+      if (this.ambilightLight) {
+        const [on, brightness, state] = await Promise.all([
+          this.client.getAmbilightPower(), this.client.getAmbilightBrightness(), this.client.getAmbilightState()]);
+        this.updateAmbilight(on, brightness, state.style, state.color);
+      }
+
+      const identifier = await this.currentInputIdentifier();
+      if (identifier !== undefined && identifier !== this.activeIdentifier) {
+        this.activeIdentifier = identifier;
+        this.tvService?.updateCharacteristic(Characteristic.ActiveIdentifier, identifier);
+      }
+    } catch (error) {
+      if (this.reachable) {
+        this.logInfo('TV is not reachable');
+        this.log.debug(`[${this.config.name}] poll failed:`, error);
+        this.reachable = false;
+      }
+      if (this.active && !inPowerTransition) {
+        this.active = false;
+        this.tvService?.updateCharacteristic(Characteristic.Active, Characteristic.Active.INACTIVE);
+      }
+      this.updateAmbilight(false);
+    }
+  }
+
+  private updateAmbilight(on: boolean, brightness?: number, style?: string, color?: { hue: number; saturation: number }) {
+    const { Characteristic } = this.hap;
+    this.ambilightOn = on;
+    this.ambilightLight?.updateCharacteristic(Characteristic.On, on);
+    if (brightness !== undefined) {
+      this.ambilightBrightness = brightness;
+      this.ambilightLight?.updateCharacteristic(Characteristic.Brightness, brightness);
+    }
+    if (style !== undefined) {
+      this.ambilightStyle = style;
+    }
+    if (color) {
+      this.ambilightHue = color.hue;
+      this.ambilightSaturation = color.saturation;
+      this.ambilightLight?.updateCharacteristic(Characteristic.Hue, color.hue);
+      this.ambilightLight?.updateCharacteristic(Characteristic.Saturation, color.saturation);
+    }
+    for (const [switchStyle, styleSwitch] of this.ambilightSwitches) {
+      styleSwitch.updateCharacteristic(Characteristic.On, on && this.ambilightStyle === switchStyle);
+    }
+  }
+
+  private async currentInputIdentifier(): Promise<number | undefined> {
+    if (this.inputs.length === 0) {
+      return undefined;
     }
 
-    async fetchTVData() {
-        this.log.info('[' + this.config.name + '] Connecting to TV to fetch current informations');
-        try {
-            const result = await this.tv.wakeUntilAPIReady();
-            this.log.info('[' + this.config.name + '] TV state ' + JSON.stringify(result));
-
-            const apps = await this.tv.getApplications();
-            this.log.debug('[' + this.config.name + '] Applications: (lenght) ' + apps.applications.length);
-
-            this.apps = apps;
-
-            const channels = await this.tv.getTVChannels();
-            this.log.debug('[' + this.config.name + '] Channels: (lenght) ' + channels.Channel.length);
-
-            this.channels.reloadChannels(JSON.stringify(channels));
-
-            await this.tv.getVolumePercentage();
-        } catch {
-            this.log.error('[' + this.config.name + '] Couldn\'t fetch basic informations from TV.');
-        }
+    const { component } = await this.client.getCurrentActivity();
+    if (TUNER_PACKAGES.has(component.packageName)) {
+      const { channel } = await this.client.getCurrentChannel();
+      return this.inputs.find(input => input.kind === 'channel' && channel !== undefined && String(input.channel.ccid) === String(channel.ccid))
+        ?.identifier;
     }
+    return this.inputs.find(input => input.kind === 'app' && input.application.intent.component.packageName === component.packageName)
+      ?.identifier;
+  }
 
-    async setupPlatformAccessory() {
-        this.accessory.context.isexternal = true;
+  // ---- Helpers ----
 
-        this.tvService = new this.api.hap.Service.Television(this.accessory.displayName, this.accessory.displayName);
-        this.tvService.setCharacteristic(this.api.hap.Characteristic.ConfiguredName, this.accessory.displayName);
-
-        this.tvService = new this.api.hap.Service.Television(this.accessory.displayName, this.accessory.displayName);
-        this.tvService.setCharacteristic(this.api.hap.Characteristic.ConfiguredName, this.accessory.displayName);
-
-        this.tvService.getCharacteristic(this.api.hap.Characteristic.ActiveIdentifier)
-            .on(CharacteristicEventTypes.GET, this.getCurrentActivity.bind(this))
-            .on(CharacteristicEventTypes.SET, this.launchActivity.bind(this));
-
-        this.tvService.getCharacteristic(this.api.hap.Characteristic.Active)
-            .on(CharacteristicEventTypes.GET, this.getOn.bind(this))
-            .on(CharacteristicEventTypes.SET, this.setOn.bind(this));
-
-        this.tvService.setCharacteristic(
-            this.api.hap.Characteristic.SleepDiscoveryMode,
-            this.api.hap.Characteristic.SleepDiscoveryMode.ALWAYS_DISCOVERABLE,
-        );
-
-        this.tvService.getCharacteristic(this.api.hap.Characteristic.RemoteKey)
-            .on('set', this.sendKey.bind(this));
-
-        this.tvSpeaker = new this.api.hap.Service.TelevisionSpeaker(this.accessory.displayName, 'speaker');
-
-        this.tvSpeaker.getCharacteristic(this.api.hap.Characteristic.Mute)
-            .on('get', this.getMute.bind(this))
-            .on('set', this.setMute.bind(this));
-
-        this.tvSpeaker.getCharacteristic(this.api.hap.Characteristic.Volume)
-            .on('get', this.getVolume.bind(this))
-            .on('set', this.setVolume.bind(this));
-
-        this.tvSpeaker.setCharacteristic(this.api.hap.Characteristic.VolumeControlType,
-            this.api.hap.Characteristic.VolumeControlType.ABSOLUTE);
-
-        this.tvSpeaker.getCharacteristic(this.api.hap.Characteristic.VolumeSelector)
-            .on('set', this.sendVolumeControl.bind(this));
-
-        this.informationService = new this.api.hap.Service.AccessoryInformation()
-            .setCharacteristic(this.api.hap.Characteristic.Name, this.accessory.displayName)
-            .setCharacteristic(this.api.hap.Characteristic.Manufacturer, 'Philips');
-
-        this.tvService.addLinkedService(this.tvSpeaker);
-        this.tvService.addLinkedService(this.informationService);
-
-        this.accessory.addService(this.tvService);
-        this.accessory.addService(this.tvSpeaker);
-
-        if (this.config.apps && this.config.apps.length > 0 && this.apps && Object.keys(this.apps).length !== 0) {
-            for (const application of (this.apps as any).applications) {
-                if (this.config.apps.includes(application.label)) {
-                    this.setupApplication(application);
-                }
-            }
-        }
-
-        this.log.info('[' + this.config.name + '] Applications setup finished');
-
-        const channels = await this.tv.getTVChannels();
-        for (const channel of channels.Channel) {
-            if (this.config.channels.includeAll
-                || (this.config.channels.channels && this.config.channels.channels.includes(channel.name))) {
-                this.setupChannel(channel);
-            } else if (this.config.channels.useFavorites) {
-                const favoriteChannels = await this.tv.getFavoriteList(this.config.channels.favoriteListId);
-                for (const favoriteChannel of favoriteChannels.channels) {
-                    if (channel.ccid === favoriteChannel.ccid) {
-                        this.setupChannel(channel);
-                    }
-                }
-            }
-        }
-
-        this.log.info('[' + this.config.name + '] Channels setup finished');
-
-        setInterval(() => {
-            this.checkStatus();
-        }, 5000);
+  private async run(description: string, action: () => Promise<unknown>) {
+    try {
+      await action();
+    } catch (error) {
+      this.logError(`Failed to ${description}`, error);
+      throw new this.platform.api.hap.HapStatusError(this.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
     }
+  }
 
-    async checkStatus() {
-        try {
-            const powerState = await this.tv.getPowerState();
+  private logInfo(message: string) {
+    this.log.info(`[${this.config.name}] ${message}`);
+  }
 
-            if (!this.responsive) {
-                this.log.info('[' + this.config.name + '] Start responding again.');
-                this.responsive = true;
-            }
+  private logWarn(message: string) {
+    this.log.warn(`[${this.config.name}] ${message}`);
+  }
 
-            if (powerState.powerstate === 'On') {
-                if (!this.on) {
-                    this.log.info('[' + this.config.name + '] TV has been turn on.');
-                    this.on = true;
-                    this.tvService!.updateCharacteristic(this.api.hap.Characteristic.Active, this.on);
-                }
-            } else {
-                if (this.on) {
-                    this.log.info('[' + this.config.name + '] TV has been turned off.');
-                    this.on = false;
-                    this.tvService!.updateCharacteristic(this.api.hap.Characteristic.Active, this.on);
-                }
-            }
-
-            const volume = await this.tv.getVolumePercentage();
-
-            if (volume !== this.volume) {
-                this.log.info('[' + this.config.name + '] TV volume has been changed to ' + volume + '%.');
-                this.volume = volume;
-                if (volume > 0) {
-                    this.lastPositiveVolume = this.volume;
-                }
-                this.tvSpeaker!.updateCharacteristic(this.api.hap.Characteristic.Volume, this.volume);
-                this.tvSpeaker!.updateCharacteristic(this.api.hap.Characteristic.Mute, this.volume === 0);
-            }
-
-            const app = await this.tv.getCurrentActivity();
-            if (app.component.packageName !== this.currentApp.component.packageName) {
-                this.currentApp = app;
-                this.log.info('[' + this.config.name + '] Current application has been changed to ' + app.component.packageName + '.');
-            }
-
-            const tvChannel = await this.tv.getCurrentTVChannel();
-
-            if (tvChannel.channel && tvChannel.channel.name !== this.currentChannel.channel.name) {
-                this.currentChannel = tvChannel;
-                this.log.info('[' + this.config.name + '] TV Channel has been changed to ' + tvChannel.channel.name + '.');
-            }
-        } catch (err) {
-            if (this.responsive) {
-                this.log.info('[' + this.config.name + '] Stop responding.');
-                this.responsive = false;
-            }
-            if (this.config.debug) {
-                this.log.debug('checkStatus: error:' + err);
-            }
-        }
-    }
-
-    setupChannel(channel: Record<string, string>) {
-        const i = Object.keys(this.configuredApps).length;
-
-        this.configuredApps[i] = { 'name': channel.name, 'type': 'channel' };
-        const service = new this.api.hap.Service.InputSource(this.accessory.displayName + channel.name, channel.name);
-
-        service.setCharacteristic(this.api.hap.Characteristic.Identifier, i);
-        service.setCharacteristic(this.api.hap.Characteristic.ConfiguredName, channel.name);
-        service.setCharacteristic(
-            this.api.hap.Characteristic.IsConfigured, this.api.hap.Characteristic.IsConfigured.CONFIGURED);
-        service.setCharacteristic(
-            this.api.hap.Characteristic.InputSourceType, this.api.hap.Characteristic.InputSourceType.TUNER);
-        service.setCharacteristic(this.api.hap.Characteristic.CurrentVisibilityState,
-            this.api.hap.Characteristic.CurrentVisibilityState.SHOWN);
-
-        service.getCharacteristic(this.api.hap.Characteristic.ConfiguredName)
-            .on('set', (name, callback) => {
-                callback(null, name);
-            });
-
-        this.accessory.addService(service);
-        this.tvService!.addLinkedService(service);
-    }
-
-    setupApplication(application: Record<string, string>) {
-        let i = Object.keys(this.configuredApps).length;
-        this.configuredApps[i] = { 'name': application.label, 'type': 'app' };
-        const service = new this.api.hap.Service.InputSource(this.accessory.displayName + application.label, application.label);
-
-        service.setCharacteristic(this.api.hap.Characteristic.Identifier, i++);
-        service.setCharacteristic(this.api.hap.Characteristic.ConfiguredName, application.label);
-        service.setCharacteristic(this.api.hap.Characteristic.IsConfigured, this.api.hap.Characteristic.IsConfigured.CONFIGURED);
-        service.setCharacteristic(this.api.hap.Characteristic.InputSourceType,
-            this.api.hap.Characteristic.InputSourceType.APPLICATION);
-        service.setCharacteristic(this.api.hap.Characteristic.CurrentVisibilityState,
-            this.api.hap.Characteristic.CurrentVisibilityState.SHOWN);
-
-        service.getCharacteristic(this.api.hap.Characteristic.ConfiguredName)
-            .on('set', (name, callback) => {
-                callback(null, name);
-            });
-
-        this.accessory.addService(service);
-        this.tvService!.addLinkedService(service);
-    }
-
-    async getOn(callback: CharacteristicGetCallback) {
-        callback(null, Number(this.on));
-    }
-
-    async setOn(value: CharacteristicValue, callback: CharacteristicSetCallback) {
-        try {
-            callback(null);
-            this.log.info('Turn on TV:' + value);
-            if (value as boolean) {
-                await this.tv.turnOn();
-            } else {
-                await this.tv.setPowerState(value as boolean);
-            }
-        } catch (err) {
-            if (this.config.debug) {
-                this.log.debug('setOn:' + err);
-            }
-        }
-    }
-
-    async getMute(callback: CharacteristicGetCallback) {
-        callback(null, this.volume === 0);
-    }
-
-    async setMute(value: CharacteristicValue, callback: CharacteristicSetCallback) {
-        try {
-            const result = await this.tv.setMute(value as boolean);
-            if (!value) {
-                await this.tv.setVolumePercentage(this.lastPositiveVolume);
-            }
-            callback(null, result.muted as boolean);
-        } catch (err) {
-            callback(err);
-        }
-    }
-
-    async getVolume(callback: CharacteristicGetCallback) {
-        callback(null, this.volume);
-    }
-
-    async setVolume(value: CharacteristicValue, callback: CharacteristicSetCallback) {
-        try {
-            await this.tv.setVolumePercentage(value as number);
-            callback(null, value);
-        } catch (err) {
-            callback(err);
-        }
-    }
-
-    async sendVolumeControl(remoteKey: CharacteristicValue, callback: CharacteristicSetCallback) {
-        try {
-            if (remoteKey === this.api.hap.Characteristic.VolumeSelector.INCREMENT) {
-                await this.tv.sendKey('VolumeUp');
-            } else if (remoteKey === this.api.hap.Characteristic.VolumeSelector.DECREMENT) {
-                await this.tv.sendKey('VolumeDown');
-            }
-            callback(null, remoteKey);
-        } catch (err) {
-            callback(err);
-        }
-    }
-
-    async sendKey(remoteKey: CharacteristicValue, callback: CharacteristicSetCallback) {
-        // https://developers.homebridge.io/#/characteristic/RemoteKey
-        // https://github.com/eslavnov/pylips/wiki/Input-key-(POST)
-        const keyMapArray = [
-            [this.api.hap.Characteristic.RemoteKey.REWIND, 'Rewind'],
-            [this.api.hap.Characteristic.RemoteKey.FAST_FORWARD, 'FastForward'],
-            [this.api.hap.Characteristic.RemoteKey.NEXT_TRACK, 'Next'],
-            [this.api.hap.Characteristic.RemoteKey.PREVIOUS_TRACK, 'Previous'],
-            [this.api.hap.Characteristic.RemoteKey.ARROW_UP, 'CursorUp'],
-            [this.api.hap.Characteristic.RemoteKey.ARROW_LEFT, 'CursorLeft'],
-            [this.api.hap.Characteristic.RemoteKey.ARROW_RIGHT, 'CursorRight'],
-            [this.api.hap.Characteristic.RemoteKey.ARROW_DOWN, 'CursorDown'],
-            [this.api.hap.Characteristic.RemoteKey.SELECT, 'Confirm'],
-            [this.api.hap.Characteristic.RemoteKey.BACK, 'Back'],
-            [this.api.hap.Characteristic.RemoteKey.EXIT, 'Exit'],
-            [this.api.hap.Characteristic.RemoteKey.PLAY_PAUSE, 'PlayPause'],
-            [this.api.hap.Characteristic.RemoteKey.INFORMATION, 'Home'],
-        ];
-        const keyMap: Map<CharacteristicValue, string> = new Map();
-
-        for (const key of keyMapArray) {
-            keyMap.set(key[0], key[1] as string);
-        }
-
-        let key = '';
-        if (this.config.alternatingPlayPause && remoteKey === this.api.hap.Characteristic.RemoteKey.PLAY_PAUSE) {
-            if (this.lastPlayPause === 'Pause') {
-                key = 'Play';
-                this.lastPlayPause = 'Play';
-            } else {
-                key = 'Pause';
-                this.lastPlayPause = 'Pause';
-            }
-        } else {
-            if (keyMap.has(remoteKey)) {
-                key = keyMap.get(remoteKey) as string;
-            } else {
-                this.log.error('[' + this.config.name + '] Unsupported key ' + remoteKey);
-            }
-        }
-
-        try {
-            await this.tv.sendKey(key);
-            callback(null, remoteKey);
-        } catch (err) {
-            callback(err);
-        }
-    }
-
-    async getCurrentActivity(callback: CharacteristicGetCallback) {
-        if (this.currentApp.component.packageName === 'NA'
-            || this.currentApp.component.packageName === 'org.droidtv.zapster'
-            || this.currentApp.component.packageName === 'org.droidtv.playtv') {
-            for (const [app_id, app] of Object.entries(this.configuredApps)) {
-
-                if ((app as any).name === this.currentChannel.channel.name) {
-                    callback(null, Number(app_id));
-                    return;
-                }
-            }
-        } else {
-            for (const app of (this.apps as any).applications) {
-                if (app.intent.component.packageName === this.currentApp.component.packageName) {
-                    for (const [app_id, configuredApp] of Object.entries(this.configuredApps)) {
-                        if ((configuredApp as any).name === app.label) {
-                            callback(null, Number(app_id));
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-        callback(null, 0);
-    }
-
-    async launchActivity(value: CharacteristicValue, callback: CharacteristicSetCallback) {
-        callback(null);
-        if (this.configuredApps[Number(value)].type === 'app') {
-            for (const application of (this.apps as any).applications) {
-                if (application.label === this.configuredApps[Number(value)].name) {
-                    try {
-                        await this.tv.launchApplication(application);
-                    } catch (err) {
-                        this.log.debug('Launch Application failed:' + err);
-                    }
-                    return;
-                }
-            }
-        } else if (this.configuredApps[Number(value)].type === 'channel') {
-            const channel = this.channels.getObjectByName(this.configuredApps[Number(value)].name);
-            const channelRequest = { 'channel': channel };
-
-            try {
-                const currentChannel = await this.tv.getCurrentTVChannel();
-                channelRequest['channelList'] = currentChannel.channelList;
-
-                await this.tv.launchTVChannel(channelRequest as any);
-            } catch (err) {
-                this.log.debug('Launch TV Channel failed:' + err);
-            }
-
-        }
-    }
+  private logError(message: string, error: unknown) {
+    this.log.error(`[${this.config.name}] ${message}: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }

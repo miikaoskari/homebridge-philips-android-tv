@@ -1,6 +1,12 @@
 # Ignore compiled code
 dist
 
+# Local Homebridge instance used by `npm run watch` (contains TV credentials)
+test/hbConfig/
+
+# macOS
+.DS_Store
+
 # ------------- Defaults ------------- #
 
 # Logs
@@ -87,6 +93,12 @@ web_modules/
 # Nuxt.js build / generate output
 .nuxt
 dist
+
+# Local Homebridge instance used by `npm run watch` (contains TV credentials)
+test/hbConfig/
+
+# macOS
+.DS_Store
 
 # Gatsby files
 .cache/

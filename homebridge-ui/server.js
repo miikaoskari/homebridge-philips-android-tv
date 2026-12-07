@@ -1,37 +1,42 @@
-const { HomebridgePluginUiServer } = require('@homebridge/plugin-ui-utils');
-const { PhilipsTV } = require('@konradknitter/philipsandroidtv')
+import { HomebridgePluginUiServer, RequestError } from '@homebridge/plugin-ui-utils';
+
+import { PhilipsTVClient } from '../dist/api/PhilipsTVClient.js';
 
 class UiServer extends HomebridgePluginUiServer {
-    constructor() {
-        super();
+  constructor() {
+    super();
 
-        this.onRequest('/startpair', this.requestPair);
-        this.onRequest('/authgrant', this.authenticateRequest);
+    this.onRequest('/startpair', this.requestPair.bind(this));
+    this.onRequest('/authgrant', this.grantPair.bind(this));
 
-        this.ready();
+    this.ready();
+  }
+
+  async requestPair({ ip }) {
+    this.client?.destroy();
+    this.client = new PhilipsTVClient(ip);
+    try {
+      const { timestamp } = await this.client.requestPair();
+      return { status: 0, timestamp };
+    } catch (error) {
+      throw new RequestError(`Could not start pairing with ${ip}: ${error.message}`, { status: 500 });
     }
+  }
 
-    async requestPair(query) {
-        this.tv = new PhilipsTV(query.ip)
-        const result = await this.tv.requestPair();
-
-        return {
-            'status': 0,
-            'timestamp': result.timestamp
-        }
+  async grantPair({ timestamp, pin }) {
+    if (!this.client) {
+      throw new RequestError('Start pairing first.', { status: 400 });
     }
-
-    async authenticateRequest(query) {
-        const response = await this.tv.authorizePair(query.timestamp, query.pin)
-        return {
-            'status': 0,
-            'login': response.apiUser,
-            'password': response.apiPass,
-        }
+    try {
+      const { user, pass } = await this.client.grantPair(timestamp, pin);
+      return { status: 0, login: user, password: pass };
+    } catch (error) {
+      throw new RequestError(`Pairing failed: ${error.message}`, { status: 500 });
+    } finally {
+      this.client.destroy();
+      this.client = undefined;
     }
+  }
 }
 
-
-(() => {
-    return new UiServer();
-})();
+(() => new UiServer())();

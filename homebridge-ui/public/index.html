@@ -5,10 +5,11 @@
   <h2>Configuration Wizard</h2>
 
   <div id="tvs">
-    <button id="connectNewTV" type="submit" class="btn btn-primary center-it">Pair new TV</button>
+    <div id="tvList"></div>
+    <button id="connectNewTV" type="button" class="btn btn-primary center-it">Pair new TV</button>
   </div>
   <hr/>
-  <button id="parameterEditor" type="submit" class="btn center-it">Parameter Editor</button>
+  <button id="parameterEditor" type="button" class="btn center-it">Parameter Editor</button>
 </div>
 
 <div id="instructions" class="card card-body">
@@ -53,12 +54,12 @@
         <input type="text" id="ip" class="form-control" placeholder="192.168.0.123" />
       </div>
       <div>
-        <label for="ip">MAC Address</label>
+        <label for="mac">MAC Address</label>
         <input type="text" id="mac" class="form-control" placeholder="FF:FB:DD:FF:CC:00" />
       </div>
     </fieldset>
   </form>
-  <button id="startPair" type="submit" class="btn btn-primary center-it">Start Pairing</button>
+  <button id="startPair" type="button" class="btn btn-primary center-it">Start Pairing</button>
 </div>
 
 <div id="pairAuthentication" class="card">
@@ -70,22 +71,22 @@
     <fieldset>
       <legend>Authentication</legend>
       <div>
-        <input type="text" id="pin" placeholder="0000" />
         <label for="pin">PIN</label>
+        <input type="text" id="pin" class="form-control" inputmode="numeric" maxlength="4" placeholder="0000" />
       </div>
     </fieldset>
   </form>
-  <button id="pairAuthenticationButton" type="submit" class="btn btn-primary center-it">Authenticate</button>
+  <button id="pairAuthenticationButton" type="button" class="btn btn-primary center-it">Authenticate</button>
 </div>
 
 <div id="pairSuccess" class="card">
   <h1>Pairing Complete</h1>
-  <p>Please save API Login and API Password</p>
+  <p>The credentials below have been saved to your Homebridge config. Restart Homebridge to apply them.</p>
   <div>API Login</div>
-  <span id="login">{{}}</span>
+  <code id="login"></code>
 
   <div>API Password</div>
-  <span id="password">{{}}</span>
+  <code id="password"></code>
 </div>
 
 <div id="config" class="card">
@@ -93,5 +94,4 @@
   <button class="startPairingProcess btn btn-primary center-it">Re pair TV</button>
 </div>
 
-<script src="https://ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min.js"></script>
-<script type="text/javascript" src="js/main.js"></script>
+<script src="js/main.js"></script>

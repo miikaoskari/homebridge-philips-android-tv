@@ -3,8 +3,10 @@
     "src"
   ],
   "ext": "ts",
-  "ignore": [],
-  "exec": "tsc && homebridge -I -D",
+  "ignore": [
+    "src/**/*.test.ts"
+  ],
+  "exec": "tsc && homebridge -U ./test/hbConfig -I -D",
   "signal": "SIGTERM",
   "env": {
     "NODE_OPTIONS": "--trace-warnings"
