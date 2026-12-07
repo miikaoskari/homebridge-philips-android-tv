@@ -1,10 +1,11 @@
 import type { API } from 'homebridge';
 
-import { PhilipsAndroidTVPlatform } from './PhilipsTVPlatform';
-import { PLATFORM_NAME } from './settings';
+import { PhilipsAndroidTVPlatform } from './PhilipsTVPlatform.js';
+import { PLATFORM_NAME } from './settings.js';
 
-
-// Entry point registering platform with Homebridge
-module.exports = (api: API) => {
-    api.registerPlatform(PLATFORM_NAME, PhilipsAndroidTVPlatform);
+/**
+ * This method registers the platform with Homebridge
+ */
+export default (api: API) => {
+  api.registerPlatform(PLATFORM_NAME, PhilipsAndroidTVPlatform);
 };

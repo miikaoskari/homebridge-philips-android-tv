@@ -1,48 +1,57 @@
 {
-    "displayName": "Philips Android TV",
     "name": "homebridge-philips-android-tv",
-    "version": "0.10.12",
-    "description": "Plugin for Philips Android TV",
+    "displayName": "Philips Android TV",
+    "type": "module",
+    "version": "1.0.0",
+    "description": "Homebridge plugin for Philips Android TVs (JointSPACE API v6).",
     "license": "Apache-2.0",
+    "homepage": "https://github.com/miikaoskari/homebridge-philips-android-tv#readme",
     "repository": {
         "type": "git",
-        "url": "git@github.com:konradknitter/homebridge-philips-android-tv.git"
+        "url": "git+https://github.com/miikaoskari/homebridge-philips-android-tv.git"
     },
     "bugs": {
-        "url": "https://github.com/konradknitter/homebridge-philips-android-tv/issues"
-    },
-    "engines": {
-        "node": ">=10.17.0",
-        "homebridge": ">=1.0.0"
-    },
-    "main": "dist/index.js",
-    "scripts": {
-        "lint": "eslint src/**.ts --max-warnings=0",
-        "watch": "npm run build && npm link && nodemon",
-        "build": "rimraf ./dist && tsc",
-        "prepublishOnly": "npm run lint && npm run build"
+        "url": "https://github.com/miikaoskari/homebridge-philips-android-tv/issues"
     },
     "keywords": [
-        "homebridge-plugin"
+        "homebridge-plugin",
+        "philips",
+        "android-tv",
+        "television"
     ],
+    "main": "dist/index.js",
+    "files": [
+        "dist",
+        "!dist/**/*.test.*",
+        "homebridge-ui",
+        "config.schema.json",
+        "LICENSE",
+        "README.md"
+    ],
+    "engines": {
+        "node": "^22.12.0 || ^24.0.0 || ^26.0.0",
+        "homebridge": "^1.8.0 || ^2.0.0"
+    },
+    "scripts": {
+        "build": "rimraf ./dist && tsc",
+        "lint": "eslint . --max-warnings=0",
+        "test": "npm run build && node --test 'dist/**/*.test.js'",
+        "prepare": "npm run build",
+        "prepublishOnly": "npm run lint && npm run build",
+        "watch": "npm run build && npm link && nodemon"
+    },
     "dependencies": {
-        "@homebridge/plugin-ui-utils": "2.2.3",
-        "@konradknitter/philipsandroidtv": "1.2.0",
-        "debug": "~4.4.3",
-        "morgan": "~1.10.1",
-        "request": "^2.88.2",
-        "update": "^0.7.4",
-        "wake_on_lan": "latest"
+        "@homebridge/plugin-ui-utils": "^2.3.1"
     },
     "devDependencies": {
-        "@types/node": "^25.6.0",
-        "@typescript-eslint/eslint-plugin": "^8.58.2",
-        "@typescript-eslint/parser": "^8.58.2",
-        "eslint": "^10.2.0",
-        "homebridge": "^1.11.4",
+        "@eslint/js": "^10.0.1",
+        "@types/node": "^26.6.11",
+        "eslint": "^10.16.0",
+        "globals": "^17.15.0",
+        "homebridge": "^2.5.1",
         "nodemon": "^3.1.14",
-        "rimraf": "^6.1.3",
-        "ts-node": "^10.9.2",
-        "typescript": "^6.0.2"
+        "rimraf": "^6.1.4",
+        "typescript": "^6.0.3",
+        "typescript-eslint": "^8.75.0"
     }
 }

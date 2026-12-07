@@ -8,36 +8,49 @@ Protocols used are the same as an official [Philips TV Remote Application](https
 
 ## Info
 
-Plug-in tested on 50PUS7303 ( API 6.1.0 ), 49PUS7101 ( API 6.2.0 ), 75PUS7354 & 65OLED804/12 ( API 6.4.0 )
+Requires Node.js 22.12+ and Homebridge 1.8+ (Homebridge 2 is supported).
+
+Plug-in tested on 50PUS7303 ( API 6.1.0 ), 49PUS7101 ( API 6.2.0 ), 75PUS7354 & 65OLED804/12 ( API 6.4.0 ), 58PUS8556/12 ( API 6.1.0 )
 
 Functionalities:
 
 - Integration with Home app.
-    - Turn on/off TV
-    - Switch inputs (Applications, Channels) TV via Home app.
+    - Turn on/off TV (Wake-on-LAN when a MAC address is configured)
+    - Switch inputs (Applications, Channels) TV via Home app; the active input follows changes made on the TV.
 
 - Integration of iOS Remote Widget
-    - Control of TV speakers (inside widget use volume up/down buttons of TV)
-        - Optional Lightbulb for scenes setup
+    - Control of TV speakers (volume up/down and mute)
+        - Optional Mute switch and Volume lightbulb accessories for scenes
     - Directional buttons
     - Menu, back buttons
+- "View TV Settings" in the TV's Home app settings opens the TV's settings menu
+- Optional Ambilight light (on/off, brightness and colour), with switches for Ambilight styles
+
+# Installation
+
+Install from GitHub in your Homebridge storage directory (e.g. `/var/lib/homebridge`, or via the terminal in the Homebridge UI):
+
+    npm install github:miikaoskari/homebridge-philips-android-tv
+
+npm builds the plug-in during installation. Restart Homebridge afterwards.
 
 # Configuration
 
 ## Preparing TV
 
-To use plugin Wake over LAN feature, to allow to wake TV from sleep - Wake over LAN needs to be enabled in TV Network settings.
+To wake the TV from standby, enable **Switch on with Wi-Fi (WoWLAN)** in the TV's network settings and configure the TV's MAC address.
 
 ## Pairing TV
 
-In version 0.9 pairing support has been added via Homebridge Config UI.
-In the Plug-in settings option to Pair New TV shows up.
+Open the plug-in settings in the Homebridge UI and use **Pair new TV**. Enter the TV's IP address, then the PIN shown on the TV. The generated credentials are saved to your config automatically.
 
 ![Plugin Config Splash Screen](/docs/images/splash_screen.png?raw=true "Plugin Config Splash Screen")
 
-Alternativly, I recommend to use the python script [philips_android_tv](https://github.com/suborb/philips_android_tv). 
+TV software updates can reset the pairing. If the plug-in logs HTTP 401 errors, pair again with **Re pair TV**.
 
-It was noticed by users that TV resets all credentials between Software Updates. After updating TV, repair.
+## Adding to the Home app
+
+Each TV is published as an external accessory (required by HomeKit for televisions). After Homebridge starts, add it in the Home app via **Add Accessory → More options**, using the setup code printed in the Homebridge log.
 
 ## Configuration
 
@@ -45,121 +58,83 @@ Example plug-in configuration:
 
     "platforms": [
         {
-            "debug": false,
-            "configVersion": 1,
+            "platform": "PhilipsAndroidTV",
             "tvs": [
                 {
+                    "name": "Living Room TV",
                     "ip": "192.168.0.1",
                     "mac": "33:44:55:66:77:88",
-                    "name": "Living Room TV",
                     "apiUser": "<apiUser>",
                     "apiPass": "<apiPass>",
-                    "apiVersion": 6,
-                    "alternativePlayPause": true,
-                    "dedicatedMuteSwitch": false,
-                    "dedicatedVolumeLightbulb": false,
                     "apps": [
                         "Netflix",
-                        "YouTube",
-                        "TV"
+                        "YouTube"
                     ],
                     "channels": {
-                        "useFavorites": false,
-                        "favoriteListId": "<id>",
-                        "includeAll": false,
-                        "channels": [
-                            "TVN"
-                        ]
-                    }
+                        "useFavorites": true,
+                        "favoriteListId": "1"
+                    },
+                    "dedicatedMuteSwitch": false,
+                    "dedicatedVolumeLightbulb": false
                 }
-            ],
-            "platform": "PhilipsAndroidTV"
+            ]
         }
     ]
 
-
-Platform options:
-
-| Option                 | Description                                                                                                   | Default |  Example       |
-|------------------------|---------------------------------------------------------------------------------------------------------------|---------|----------------|
-| debug                  | Enable additional prints and debugging data. Required for troubleshooting purposes.                           | false   | false          |
-| configVersion          | Version of configuration schema. Future proofing for backward compatibility/migration.                        | 1       | 1              |
-
-
 TV options:
 
-| Option                 | Description                                                                                                   | Default |  Example       |
-|------------------------|---------------------------------------------------------------------------------------------------------------|---------|----------------|
-| ip                     | IP Address of TV                                                                                              | false   | 192.168.0.1    |
-| mac                    | MAC Address of TV. Used for Wake over LAN feature. Wake over LAN feature needs to be enabled in TV settings. Pay attention to the correct syntax, only capital letters are allowed   | false   | AA:BB:CC:DD:EE |
-| apiUser                | Credentials required for communication with TV                                                                | false   | username       |
-| apiPassword            | Credentials required for communication with TV                                                                | false   | password       |
-| apiVersion             | Philips TV API Version used for communicaton with TV                                                          | 6       | 6              |
-|wakeUntilAPIReadyCounter| Modifies nubmer of tries before giving up connecting to TV. Set -1 for unlimited                             | 100     | 200            |
-| alternativePlayPause   | Sends Play or Pause alternating, based on internal state, instead of PlayPause to TV when not defined (false) | false   | true           |
-| dedicatedMuteSwitch    | If enabled plugin register additional Switch Service that will mute, or unmute TV. Might be useful when setting scenes | false   | true      |
-| dedicatedVolumeLightbulb   | If enabled plugin register additional Lightbulb Service that will control Volume of TV. Might be useful when setting scenes. | false   | true      |
-| apps                   | Configuration of Application Input Sources. Array of Strings.                                                 | []      |[Netflix, YouTube]|
-| channels               | Configuration of TV Channels Input Sources. Array of Objects.                                                 | []      | More below     |
+| Option                   | Description                                                                                                   | Default         |
+|--------------------------|---------------------------------------------------------------------------------------------------------------|-----------------|
+| name                     | HomeKit name of the TV (required)                                                                             |                 |
+| ip                       | IPv4 address of the TV (required)                                                                             |                 |
+| mac                      | MAC address of the TV, used for Wake-on-LAN. `macAddress` is accepted as a legacy alias.                      |                 |
+| apiUser / apiPass        | Credentials generated by pairing (required)                                                                   |                 |
+| apps                     | Application names, exactly as shown on the TV, to add as inputs                                               | `[]`            |
+| channels                 | TV channel inputs, see below                                                                                  | none            |
+| alternativePlayPause     | Send Play and Pause alternately instead of PlayPause. Required by some models.                               | `false`         |
+| dedicatedMuteSwitch      | Add a separate Switch accessory that mutes the TV                                                             | `false`         |
+| dedicatedVolumeLightbulb | Add a separate Lightbulb accessory whose brightness is the TV volume                                          | `false`         |
+| ambilight                | Add a separate Lightbulb accessory for Ambilight (on/off, brightness and colour)                              | `false`         |
+| ambilightStyles          | Ambilight styles to add as switches, e.g. `FOLLOW_VIDEO:NATURAL`. See the list below.                        | 5 styles        |
+| broadcastIP              | Broadcast address for Wake-on-LAN packets                                                                     | 255.255.255.255 |
+| wakeOnLanRequests        | Wake-on-LAN packets sent per attempt                                                                          | 1               |
+| wakeOnLanTimeout         | Delay between wake attempts, in milliseconds                                                                  | 1000            |
+| wakeUntilAPIReadyCounter | Attempts to reach the TV at startup and when turning it on; `-1` for unlimited                               | 100             |
+| apiVersion               | JointSPACE API version                                                                                        | 6               |
 
+Ambilight styles (`ambilightStyles`) supported by the 58PUS8556; other models may support fewer. The default is Standard, Natural, Colora, Hot Lava and Warm White.
 
-TV Channels settings
+| Follow video | Follow audio | Follow colour |
+|---|---|---|
+| `FOLLOW_VIDEO:STANDARD` Standard | `FOLLOW_AUDIO:ENERGY_ADAPTIVE_BRIGHTNESS` Lumina | `FOLLOW_COLOR:HOT_LAVA` Hot Lava |
+| `FOLLOW_VIDEO:NATURAL` Natural | `FOLLOW_AUDIO:ENERGY_ADAPTIVE_COLORS` Colora | `FOLLOW_COLOR:DEEP_WATER` Deep Water |
+| `FOLLOW_VIDEO:IMMERSIVE` Immersive | `FOLLOW_AUDIO:VU_METER` Retro | `FOLLOW_COLOR:FRESH_NATURE` Fresh Nature |
+| `FOLLOW_VIDEO:VIVID` Vivid | `FOLLOW_AUDIO:KNIGHT_RIDER_CLOCKWISE` Knight Rider | `FOLLOW_COLOR:ISF` Warm White |
+| `FOLLOW_VIDEO:GAME` Game | `FOLLOW_AUDIO:KNIGHT_RIDER_ALTERNATING` Scanner | `FOLLOW_COLOR:PTA_LOUNGE` Cool White |
+| `FOLLOW_VIDEO:COMFORT` Comfort | `FOLLOW_AUDIO:RANDOM_PIXEL_FLASH` Rhythm | |
+| `FOLLOW_VIDEO:RELAX` Relax | | |
 
-| Option                 | Description                                                                                                   | Default |  Example       |
-|------------------------|---------------------------------------------------------------------------------------------------------------|---------|----------------|
-| includeAll             | Registers all TV Channels as Input Source                                                                     | false   | false          |
-| useFavorites           | Alternative to includeAll. Uses Favorite List as input for TV Channels to be registered as Input Source       | false   | false          |
-| favoriteListId         | Required when useFavorites is used. ID of Favorite List to be used for input channels                         | 1       | 1              |
-| channels               | Alternative to includeAll and useFavorites. Array of TV Channels names used to be registered as Input Sources | 1       | 1              |
+TV channel options (pick one):
 
-NOTE: Often change of TV Inputs requires to remove and add again TV in iOS Home app. In case of problems, please readd TV in iOS Home app.
+| Option         | Description                                                             | Default |
+|----------------|-------------------------------------------------------------------------|---------|
+| includeAll     | Add every channel on the TV as an input                                 | `false` |
+| useFavorites   | Add the channels from a favorites list on the TV                        | `false` |
+| favoriteListId | Favorites list used with `useFavorites`                                 | `"1"`   |
+| channels       | Channel names, exactly as shown on the TV, to add as inputs             | `[]`    |
 
-### Legacy Plug-in configuration
+Volume buttons in the iOS Remote and mute send the TV's remote keys, so they control whichever audio output is active (TV speakers, headphone jack, ...). The TV can't report its mute state, so the plug-in tracks it; muting or unmuting with the physical remote isn't seen by HomeKit. The absolute volume (the Volume lightbulb and HomeKit's speaker volume) uses the TV's audio API, which only controls the TV's own speakers on some models.
 
-In version 0.9 plug-in migrated from Accessory configuration to Platform configuration.
-Legacy configuration will be supported until version 2.x, without new features.
+HomeKit supports at most 100 services per accessory, so the plug-in adds at most 90 inputs (apps first, then channels). On TVs with many channels, use a favorites list or an explicit channel list rather than `includeAll`.
 
-    {
-        "accessory": "PhilipsAndroidTV", 
-        "name": "Name of TV",
-        "ip": "IP Address of TV",
-        "macAddress": "TV Wireless card MAC Address for Wake on LAN functionality",
-        "apiUser": "API user",
-        "apiPass": "API password",
-        "apps": [
-            "Netflix",
-            "YouTube",
-            "TV"
-        ],
-        "channels": {
-            "useFavorites": false, 
-            "channels": [
-                "TVP3 Wroclaw",
-                "Polsat",
-                "TVN",
-                "TV4",
-                "TVN 7",
-                "TV6"
-            ]
-        }
-        "alternativePlayPause": true
-    }
+NOTE: After changing inputs, the Home app may keep showing the old list. If that happens, remove the TV from the Home app and add it again.
 
+# Development
 
-| Option                 | Description                                                                                                   | Default |  Example       |
-|------------------------|---------------------------------------------------------------------------------------------------------------|---------|----------------|
-| ip                     | IP Address of TV                                                                                              | false   | 192.168.0.1    |
-| mac                    | MAC Address of TV. Used for Wake over LAN feature. Wake over LAN feature needs to be enabled in TV settings. Pay attention to the correct syntax, only capital letters are allowed   | false   | AA:BB:CC:DD:EE |
-| apiUser                | Credentials required for communication with TV                                                                | false   | username       |
-| apiPassword            | Credentials required for communication with TV                                                                | false   | password       |
-| alternativePlayPause   | Sends Play or Pause alternating, based on internal state, instead of PlayPause to TV when not defined (false) | false   | true           |
-| dedicatedMuteSwitch    | If enabled plugin register additional Switch Service that will mute, or unmute TV. Might be useful when setting scenes | false   | true      |
-| dedicatedVolumeLightbulb   | If enabled plugin register additional Lightbulb Service that will control Volume of TV. Might be useful when setting scenes. | false   | true      |
-
-[comment]: <> (Maybe adding more options in table?)
-
-Accessory is registered as "External Accessory", it has to be once added manually in Home app as option without code scan and enter code from Homebridge logs.
-
+    npm install
+    npm test          # build and run unit tests
+    npm run lint
+    npm run watch     # runs a local Homebridge from ./test/hbConfig (git-ignored)
 
 # Troubleshooting
 
@@ -173,7 +148,6 @@ Currently forseen features for next releases:
 - Custom Settings UI enchancements
     - Easier configuration of TV channels and applications
 - Embedding TV Ambilight as optional feature
-- Plug-in verification
 - Macro registration
 
 

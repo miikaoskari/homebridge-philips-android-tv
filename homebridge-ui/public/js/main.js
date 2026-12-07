@@ -1,149 +1,134 @@
-/*global $, homebridge :writable*/
-
-let configs = [];
-let tv = {};
-let pairTimestamp = 0;
+/* global homebridge */
 
 const validate = {
-    mac: /^([0-9A-F]{2}[:-]){5}([0-9A-F]{2})$/,
-    ip: /^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/,
-    pin: /^[0-9]{4}$/
+  mac: /^([0-9a-f]{2}[:-]){5}[0-9a-f]{2}$/i,
+  ip: /^((25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(25[0-5]|2[0-4]\d|1?\d?\d)$/,
+  pin: /^\d{4}$/,
 };
 
-function resetUI() {
-    $('.card').hide();
-    homebridge.hideSchemaForm();
+const $ = selector => document.querySelector(selector);
+
+let pluginConfig;
+// Index into pluginConfig.tvs of the TV being re-paired, or -1 when pairing a new TV.
+let editIndex = -1;
+let pairTimestamp = 0;
+
+function show(id) {
+  document.querySelectorAll('.card').forEach(card => (card.style.display = 'none'));
+  homebridge.hideSchemaForm();
+  if (id) {
+    $(`#${id}`).style.display = '';
+  }
 }
 
-function showSchemaEditor() {
-    homebridge.showSchemaForm();
-}
-
-$('.startPairingProcess').each(function () {
-    $(this).on('click', () => {
-        $('.card').hide();
-        $('#pairing').show();
-    
-        if (tv.ip) {
-            $('#ip').val(tv.ip)
-        }
-    
-        if (tv.mac) {
-            $('#mac').val(tv.mac)
-        }
-    
-        if (tv.name) {
-            $('#name').val(tv.name)
-        }
+function renderTVList() {
+  const list = $('#tvList');
+  list.replaceChildren();
+  pluginConfig.tvs.forEach((tv, index) => {
+    const button = document.createElement('button');
+    button.className = 'btn btn-secondary center-it';
+    button.textContent = `Edit "${tv.name}"`;
+    button.addEventListener('click', () => {
+      editIndex = index;
+      show('config');
     });
+    list.append(button);
+  });
+}
+
+function startPairingForm() {
+  const tv = editIndex >= 0 ? pluginConfig.tvs[editIndex] : {};
+  $('#name').value = tv.name ?? '';
+  $('#ip').value = tv.ip ?? '';
+  $('#mac').value = tv.mac ?? tv.macAddress ?? '';
+  show('pairing');
+}
+
+$('#connectNewTV').addEventListener('click', () => {
+  editIndex = -1;
+  show('instructions');
 });
 
-$('#parameterEditor').on('click', () => {
-    $('.card').hide();
-    homebridge.showSchemaForm();
+$('#parameterEditor').addEventListener('click', () => {
+  show();
+  homebridge.showSchemaForm();
 });
 
-$('#startPair').on('click', async () => {
-    if (!validate.ip.test($('#ip').val())) {
-        homebridge.toast.error('There is no valid ip configured for this tv!', 'Error');
-        return
-    }
+document.querySelectorAll('.startPairingProcess').forEach(button => button.addEventListener('click', startPairingForm));
 
-    if (!$('#name').val()) {
-        homebridge.toast.error('Missing name', 'Error');
-        return
-    }
+$('#startPair').addEventListener('click', async () => {
+  const name = $('#name').value.trim();
+  const ip = $('#ip').value.trim();
+  const mac = $('#mac').value.trim();
 
-    if ($('#mac').val() && !validate.mac.test($('#mac').val())) {
-        homebridge.toast.error('There is no valid MAC Address configured for this tv!', 'Error');
-        return;
-    }
+  if (!name) {
+    return homebridge.toast.error('Please enter a name for the TV.', 'Error');
+  }
+  if (!validate.ip.test(ip)) {
+    return homebridge.toast.error('Please enter a valid IPv4 address.', 'Error');
+  }
+  if (mac && !validate.mac.test(mac)) {
+    return homebridge.toast.error('Please enter a valid MAC address (AA:BB:CC:DD:EE:FF).', 'Error');
+  }
 
-    try {
-        let result = await homebridge.request('/startpair', {
-            'ip': $('#ip').val(),
-        });
-        if (result.status === 0) {
-            tv['ip'] = $('#ip').val(),
-            tv['mac'] = $('#mac').val(),
-            tv['name'] = $('#name').val(),
-
-            pairTimestamp = result.timestamp;
-            $('.card').hide();
-            $('#pairAuthentication').show();
-        }
-        else {
-            homebridge.toast.error('Error ' + result.errorCode);
-        }
-    } catch (err) {
-        homebridge.toast.error(err.message, 'Error');
-    }
+  homebridge.showSpinner();
+  try {
+    const result = await homebridge.request('/startpair', { ip });
+    pairTimestamp = result.timestamp;
+    $('#pin').value = '';
+    show('pairAuthentication');
+  } catch (error) {
+    homebridge.toast.error(error.message, 'Pairing failed');
+  } finally {
+    homebridge.hideSpinner();
+  }
 });
 
-$("#pairAuthenticationButton").on('click', async () => {
-    if (!validate.pin.test($('#pin').val())) {
-        homebridge.toast.error('Wrong PIN', 'Error');
+$('#pairAuthenticationButton').addEventListener('click', async () => {
+  const pin = $('#pin').value.trim();
+  if (!validate.pin.test(pin)) {
+    return homebridge.toast.error('The PIN is the 4-digit code shown on the TV.', 'Error');
+  }
+
+  homebridge.showSpinner();
+  try {
+    const result = await homebridge.request('/authgrant', { pin, timestamp: pairTimestamp });
+    const tv = {
+      ...(editIndex >= 0 ? pluginConfig.tvs[editIndex] : {}),
+      name: $('#name').value.trim(),
+      ip: $('#ip').value.trim(),
+      apiUser: result.login,
+      apiPass: result.password,
+    };
+    const mac = $('#mac').value.trim();
+    delete tv.macAddress;
+    if (mac) {
+      tv.mac = mac.toUpperCase();
+    }
+
+    if (editIndex >= 0) {
+      pluginConfig.tvs[editIndex] = tv;
     } else {
-        try {
-            let result = await homebridge.request('/authgrant', {
-                ip: $('#ip').val(),
-                pin: $('#pin').val(),
-                timestamp: pairTimestamp
-            });
-
-            if (result.status === 0) {
-                tv['apiUser'] = result.login,
-                tv['apiPass'] = result.password,    
-                console.log(configs)
-                configs[0].tvs.push(tv);
-                await homebridge.updatePluginConfig(configs);
-                await homebridge.savePluginConfig();
-                $('.card').hide();
-                $('#login').html(tv.apiUser)
-                $('#password').html(tv.apiPass)
-                $('#pairSuccess').show();
-            } else {
-                homebridge.toast.error('Error ' + result.errorCode);
-            }
-        } catch (err) {
-            homebridge.toast.error(err.message, 'Error');
-        }
+      pluginConfig.tvs.push(tv);
     }
+
+    await homebridge.updatePluginConfig([pluginConfig]);
+    await homebridge.savePluginConfig();
+    renderTVList();
+    $('#login').textContent = tv.apiUser;
+    $('#password').textContent = tv.apiPass;
+    show('pairSuccess');
+  } catch (error) {
+    homebridge.toast.error(error.message, 'Pairing failed');
+  } finally {
+    homebridge.hideSpinner();
+  }
 });
 
 (async () => {
-    try {
-        configs = await homebridge.getPluginConfig();
-        console.log(configs)
-        if (!configs.length) {
-            configs = [{
-                "debug": false,
-                "configVersion": 1,
-                "tvs": []
-            }];
-        } else {
-            configs[0].tvs.forEach((tv, index) => {
-                $('#tvs').html(
-                    '<button id="editTv' + index + '" class="btn center-it tvEdit">Edit "' + tv.name + '"</button><br/>'
-                    + $('#tvs').html());
-            })
-
-            configs[0].tvs.forEach((tv, index) => {
-                $('#editTv' + index).on('click', () => {
-                    $('.card').hide();
-                    tv = configs[0].tvs[index];
-                    $('#config').show();
-                });
-            })
-        }
-        $('#connectNewTV').on('click', () => {
-            $('.card').hide();
-            tv = {};
-            $('#instructions').show();
-        });
-        $('.card').hide();
-        $('#welcome').show();
-    } catch {
-        console.log("ERROR");
-    }
+  const configs = await homebridge.getPluginConfig();
+  pluginConfig = configs[0] ?? { platform: 'PhilipsAndroidTV' };
+  pluginConfig.tvs ??= [];
+  renderTVList();
+  show('welcome');
 })();

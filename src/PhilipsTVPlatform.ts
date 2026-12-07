@@ -1,182 +1,117 @@
-import { API, DynamicPlatformPlugin, Logger, PlatformAccessory, PlatformConfig, Service, Characteristic } from 'homebridge';
-import { PLATFORM_NAME, PLUGIN_NAME } from './settings';
-import { PhilipsTVAccessory, PhilipsTVPluginConfig } from './PhilipsTVAccessory';
-import { validate } from './validate';
+import type { API, Categories, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig, Service } from 'homebridge';
+
+import { AMBILIGHT_STYLES } from './ambilight.js';
+import { parseTVConfig, type TVConfig } from './config.js';
+import { PhilipsTVAccessory } from './PhilipsTVAccessory.js';
+import { PLATFORM_NAME, PLUGIN_NAME } from './settings.js';
 
 export class PhilipsAndroidTVPlatform implements DynamicPlatformPlugin {
-    public readonly Service: typeof Service = this.api.hap.Service;
-    public readonly Characteristic: typeof Characteristic = this.api.hap.Characteristic;
-    public readonly accessories: PlatformAccessory[] = [];
-    public tvs: PhilipsTVAccessory[] = [];
+  // Cached bridged accessories (the optional mute switch and volume lightbulb), keyed by UUID.
+  private readonly accessories = new Map<string, PlatformAccessory>();
+  private readonly tvs: PhilipsTVAccessory[] = [];
 
-    constructor(
-        public readonly log: Logger,
-        public readonly config: PlatformConfig,
-        public readonly api: API,
-    ) {
-        this.log.debug('Finished initializing platform:', this.config.name);
+  constructor(
+    public readonly log: Logging,
+    public readonly config: PlatformConfig,
+    public readonly api: API,
+  ) {
+    this.api.on('didFinishLaunching', () => this.discoverDevices());
+    this.api.on('shutdown', () => this.tvs.forEach(tv => tv.shutdown()));
+  }
 
-        if (this.validateConfiguration()) {
-            this.api.on('didFinishLaunching', async () => {
-                log.debug('Executed didFinishLaunching callback');
-                this.discoverDevices();
-            });
-        }
+  /**
+   * Invoked by Homebridge for each accessory restored from the cache at startup.
+   */
+  configureAccessory(accessory: PlatformAccessory) {
+    this.accessories.set(accessory.UUID, accessory);
+  }
+
+  private parseConfigs(): TVConfig[] {
+    const entries: unknown[] = Array.isArray(this.config.tvs) ? this.config.tvs : [];
+    if (entries.length === 0) {
+      this.log.warn('No TVs configured. Pair a TV from the plugin settings in the Homebridge UI.');
     }
 
-    validateConfiguration(): boolean {
-        if (Array.isArray(this.config.tvs)) {
-            for (const tv of this.config.tvs) {
-                this.log.debug('[' + tv.name + '] Validating configuration');
+    const configs: TVConfig[] = [];
+    for (const entry of entries) {
+      try {
+        configs.push(parseTVConfig((entry ?? {}) as Record<string, unknown>));
+      } catch (error) {
+        this.log.error(`Skipping TV: ${(error as Error).message}`);
+      }
+    }
+    return configs;
+  }
 
-                if (!tv.name) {
-                    this.log.error('[' + tv.name + '] One of TVs do not have configured name');
-                    return false;
-                }
+  private discoverDevices() {
+    const activeUUIDs = new Set<string>();
+    const { Categories, Characteristic, Service, uuid } = this.api.hap;
 
-                if (!tv.ip || !validate.ip.test(tv.ip)) {
-                    this.log.error('[' + tv.name + '] IP Address is not set or not proper IP address.');
-                    return false;
-                }
+    for (const config of this.parseConfigs()) {
+      const tv = new PhilipsTVAccessory(this, config);
+      this.tvs.push(tv);
 
-                if (tv.mac && !validate.mac.test(tv.mac)) {
-                    this.log.error('[' + tv.name + '] MAC Address is not set or not proper MAC address.');
-                    return false;
-                }
+      // UUID seeds are kept from earlier releases so existing HomeKit pairings and automations survive.
+      if (config.dedicatedMuteSwitch) {
+        const accessory = this.ensureAccessory(uuid.generate(`${config.name}.mute.switch`), `${config.name} Mute`, Categories.SWITCH);
+        tv.bindMuteSwitch(accessory.getService(Service.Switch) ?? accessory.addService(Service.Switch, `${config.name} Mute`));
+        activeUUIDs.add(accessory.UUID);
+      }
 
-                if (!tv.apiUser || !tv.apiPass) {
-                    this.log.error('[' + tv.name + '] API Credentials not set. Pair TV first.');
-                    return false;
-                }
-            }
-            return true;
+      if (config.dedicatedVolumeLightbulb) {
+        const accessory = this.ensureAccessory(uuid.generate(`${config.name}.volume.lighbulb`), `${config.name} Volume`, Categories.LIGHTBULB);
+        tv.bindVolumeLightbulb(accessory.getService(Service.Lightbulb) ?? accessory.addService(Service.Lightbulb, `${config.name} Volume`));
+        activeUUIDs.add(accessory.UUID);
+      }
+
+      if (config.ambilight) {
+        const accessory = this.ensureAccessory(uuid.generate(`${config.name}.ambilight`), `${config.name} Ambilight`, Categories.LIGHTBULB);
+        const light = accessory.getService(Service.Lightbulb) ?? accessory.addService(Service.Lightbulb, `${config.name} Ambilight`);
+
+        // One switch per configured style, keyed by subtype; switches for styles no longer configured are removed.
+        const switches = new Map<string, Service>();
+        for (const service of accessory.services.filter(service => service.UUID === Service.Switch.UUID)) {
+          if (service.subtype && config.ambilightStyles.includes(service.subtype)) {
+            switches.set(service.subtype, service);
+          } else {
+            accessory.removeService(service);
+          }
         }
-        return false;
+        for (const style of config.ambilightStyles) {
+          if (!switches.has(style)) {
+            const name = `Ambilight ${AMBILIGHT_STYLES[style]}`;
+            const service = accessory.addService(Service.Switch, name, style);
+            service.addOptionalCharacteristic(Characteristic.ConfiguredName);
+            service.setCharacteristic(Characteristic.ConfiguredName, name);
+            switches.set(style, service);
+          }
+        }
+        tv.bindAmbilight(light, switches);
+        activeUUIDs.add(accessory.UUID);
+      }
+
+      tv.publish().catch(error => this.log.error(`[${config.name}] Setup failed:`, error));
     }
 
-    async setupAccessory(accessory: PlatformAccessory, tv: Record<string, string>) {
-        const config: PhilipsTVPluginConfig = {
-            debug: this.config.debug,
-            name: tv.name,
-            ip: tv.ip,
-            mac: tv.mac,
-            apiVersion: Number(tv.apiVersion),
-            wakeUntilAPIReadyCounter: Number(tv.wakeUntilAPIReadyCounter),
-            apiUser: tv.apiUser,
-            apiPass: tv.apiPass,
-            alternatingPlayPause: false,
-            broadcastIP: tv.broadcastIP,
-            channels: {
-                useFavorites: false,
-                includeAll: false,
-                favoriteListId: 1,
-                channels: [],
-            },
-            apps: (tv.apps as any),
-            wakeOnLanTimeout: this.config.wakeOnLanTimeout,
-            wakeOnLanRequests: this.config.wakeOnLanRequests,
-        };
+    const stale = [...this.accessories.values()].filter(accessory => !activeUUIDs.has(accessory.UUID));
+    if (stale.length > 0) {
+      this.log.info('Removing accessories no longer in the configuration:', stale.map(accessory => accessory.displayName).join(', '));
+      this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, stale);
+    }
+  }
 
-        if (tv.channels) {
-            config.channels = {
-                useFavorites: (tv.channels as any).useFavorites,
-                includeAll: (tv.channels as any).includeAll,
-                favoriteListId: (tv.channels as any).favoriteListId,
-                channels: (tv.channels as any).channels,
-            };
-        }
-
-        const tvAccessory: PhilipsTVAccessory = new PhilipsTVAccessory(this.log, this.api, accessory, config);
-
-        try {
-            await tvAccessory.fetchTVData();
-            await tvAccessory.setupPlatformAccessory();
-
-            this.api.publishExternalAccessories(PLUGIN_NAME, [accessory]);
-
-            this.tvs.push(tvAccessory);
-
-            this.accessories.push(accessory);
-
-            if (tv.dedicatedVolumeLightbulb) {
-
-                const uuid = this.api.hap.uuid.generate(tv.name + '.volume.lighbulb');
-                const existingAccessory = this.accessories.find(accessory => accessory.UUID === uuid);
-                if (existingAccessory) {
-                    this.log.info('Restoring existing accessory from cache:', existingAccessory.displayName);
-                } else {
-                    const lightbulbAccessory = new this.api.platformAccessory(
-                        tv.name + '.volume.lighbulb', uuid, this.api.hap.Categories.LIGHTBULB);
-
-                    this.log.info('Configuration of dedicated Volume Lightbulb');
-                    const volumeLightbulb = new this.api.hap.Service.Lightbulb(tv.name + ' Volume');
-
-                    volumeLightbulb.getCharacteristic(this.api.hap.Characteristic.Brightness)
-                        .on('get', tvAccessory.getVolume.bind(tvAccessory))
-                        .on('set', tvAccessory.setVolume.bind(tvAccessory));
-
-                    lightbulbAccessory.addService(volumeLightbulb);
-
-                    this.accessories.push(lightbulbAccessory);
-                    this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [lightbulbAccessory]);
-                }
-            }
-
-            if (tv.dedicatedMuteSwitch) {
-                const uuid = this.api.hap.uuid.generate(tv.name + '.mute.switch');
-
-                const existingAccessory = this.accessories.find(accessory => accessory.UUID === uuid);
-                if (existingAccessory) {
-                    this.log.info('Restoring existing accessory from cache:', existingAccessory.displayName);
-                } else {
-                    const muteSwitchAccessory = new this.api.platformAccessory(
-                        tv.name + '.mute.switch', uuid, this.api.hap.Categories.SWITCH);
-                    this.log.info('Configuration of dedicated Mute Switch');
-
-                    const muteSwitch = new this.api.hap.Service.Switch(tv.name + ' Mute Switch');
-
-                    muteSwitch.getCharacteristic(this.api.hap.Characteristic.On)
-                        .on('get', tvAccessory.getMute.bind(tvAccessory))
-                        .on('set', tvAccessory.setMute.bind(tvAccessory));
-
-                    muteSwitchAccessory.addService(muteSwitch);
-                    this.accessories.push(muteSwitchAccessory);
-
-                    this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [muteSwitchAccessory]);
-                }
-            }
-        } catch {
-            this.log.error('Failure in setup. TV not responsive.');
-        }
-
-
-        return;
+  private ensureAccessory(uuid: string, name: string, category: Categories): PlatformAccessory {
+    const cached = this.accessories.get(uuid);
+    if (cached) {
+      return cached;
     }
 
-    async configureAccessory(accessory: PlatformAccessory) {
-        this.log.info('Loading accessory from cache:', accessory.displayName);
-        if (Array.isArray(this.config.tvs)) {
-            for (const tv of this.config.tvs) {
-                if (tv.name === accessory.displayName) {
-                    await this.setupAccessory(accessory, tv);
-                }
-            }
-        }
-    }
-
-    async discoverDevices() {
-        this.log.info(this.config.tvs);
-
-        for (const tv of this.config.tvs) {
-            const uuid = this.api.hap.uuid.generate(tv.name);
-            const existingAccessory = this.accessories.find(accessory => accessory.UUID === uuid);
-            if (existingAccessory) {
-                this.log.info('Restoring existing accessory from cache:', existingAccessory.displayName);
-            } else {
-                this.log.info('Adding new accessory:', tv.name);
-                const accessory = new this.api.platformAccessory(tv.name, uuid, this.api.hap.Categories.TELEVISION);
-                await this.setupAccessory(accessory, tv);
-            }
-        }
-    }
+    this.log.info('Adding new accessory:', name);
+    const accessory = new this.api.platformAccessory(name, uuid, category);
+    accessory.getService(this.api.hap.Service.AccessoryInformation)!
+      .setCharacteristic(this.api.hap.Characteristic.Manufacturer, 'Philips');
+    this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
+    this.accessories.set(uuid, accessory);
+    return accessory;
+  }
 }
