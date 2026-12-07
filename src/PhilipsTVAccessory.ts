@@ -3,6 +3,7 @@ import type { CharacteristicValue, PlatformAccessory, Service } from 'homebridge
 import { AMBILIGHT_STYLES } from './ambilight.js';
 import { type Application, type Channel, PhilipsTVClient } from './api/PhilipsTVClient.js';
 import type { TVConfig } from './config.js';
+import { toHomeKitName } from './homekitName.js';
 import type { PhilipsAndroidTVPlatform } from './PhilipsTVPlatform.js';
 import { MAX_INPUT_SOURCES, PLUGIN_NAME, POLL_INTERVAL_MS } from './settings.js';
 
@@ -17,6 +18,8 @@ export class PhilipsTVAccessory {
   readonly client: PhilipsTVClient;
   private readonly log: PhilipsAndroidTVPlatform['log'];
   private readonly hap: PhilipsAndroidTVPlatform['api']['hap'];
+  // The name shown in HomeKit. The raw config name is still used for the accessory UUID so existing pairings survive.
+  private readonly displayName: string;
 
   private tvService?: Service;
   private speakerService?: Service;
@@ -51,6 +54,7 @@ export class PhilipsTVAccessory {
   ) {
     this.log = platform.log;
     this.hap = platform.api.hap;
+    this.displayName = toHomeKitName(config.name, 'TV');
     this.client = new PhilipsTVClient(config.ip, { user: config.apiUser, pass: config.apiPass }, {
       apiVersion: config.apiVersion,
       mac: config.mac,
@@ -66,7 +70,7 @@ export class PhilipsTVAccessory {
    */
   async publish(): Promise<void> {
     const { Categories, uuid } = this.hap;
-    const accessory = new this.platform.api.platformAccessory(this.config.name, uuid.generate(this.config.name), Categories.TELEVISION);
+    const accessory = new this.platform.api.platformAccessory(this.displayName, uuid.generate(this.config.name), Categories.TELEVISION);
 
     let model = 'Android TV';
     try {
@@ -115,7 +119,7 @@ export class PhilipsTVAccessory {
       for (const label of this.config.apps) {
         const application = applications.find(app => app.label === label);
         if (application) {
-          inputs.push({ identifier: identifier++, name: label, kind: 'app', application });
+          inputs.push({ identifier: identifier++, name: toHomeKitName(label), kind: 'app', application });
         } else {
           this.logWarn(`Application "${label}" not found on TV. Available: ${applications.map(app => app.label).join(', ')}`);
         }
@@ -141,7 +145,7 @@ export class PhilipsTVAccessory {
       }
 
       for (const channel of selected) {
-        inputs.push({ identifier: identifier++, name: channel.name, kind: 'channel', channel });
+        inputs.push({ identifier: identifier++, name: toHomeKitName(channel.name), kind: 'channel', channel });
       }
     }
 
@@ -155,10 +159,10 @@ export class PhilipsTVAccessory {
 
   private setupTelevision(accessory: PlatformAccessory) {
     const { Characteristic, Service } = this.hap;
-    const service = accessory.addService(Service.Television, this.config.name);
+    const service = accessory.addService(Service.Television, this.displayName);
     this.tvService = service;
 
-    service.setCharacteristic(Characteristic.ConfiguredName, this.config.name);
+    service.setCharacteristic(Characteristic.ConfiguredName, this.displayName);
     service.setCharacteristic(Characteristic.SleepDiscoveryMode, Characteristic.SleepDiscoveryMode.ALWAYS_DISCOVERABLE);
 
     service.getCharacteristic(Characteristic.Active)
@@ -179,7 +183,7 @@ export class PhilipsTVAccessory {
 
   private setupSpeaker(accessory: PlatformAccessory) {
     const { Characteristic, Service } = this.hap;
-    const service = accessory.addService(Service.TelevisionSpeaker, `${this.config.name} Speaker`, 'speaker');
+    const service = accessory.addService(Service.TelevisionSpeaker, `${this.displayName} Speaker`, 'speaker');
     this.speakerService = service;
 
     service
