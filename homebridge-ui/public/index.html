@@ -1,97 +1,119 @@
 <link rel="stylesheet" href="css/style.css">
 
-<div id="welcome" class="card card-body">
-  <h1>Philips Android TV Homebridge Plugin</h1>
-  <h2>Configuration Wizard</h2>
-
-  <div id="tvs">
-    <div id="tvList"></div>
-    <button id="connectNewTV" type="button" class="btn btn-primary center-it">Pair new TV</button>
-  </div>
-  <hr/>
-  <button id="parameterEditor" type="button" class="btn center-it">Parameter Editor</button>
-</div>
-
-<div id="instructions" class="card card-body">
-  <h1>Instructions</h1>
-  <div>
-    <p>This application pairs with Philips Android TV, providing API credentials essential for the Homebridge plugin.
-    </p>
-    Go to:
-    <ol>
-      <li>TV Settings</li>
-      <li>Network</li>
-      <li>Wired network or Wi-Fi</li>
-      <li>Show network settings</li>
-    </ol>
-    On the TV screen you will see two pieces of information required to be provided to the plugin:
-    <ul>
-      <li>IPv4 Address of TV. Necessary for the pairing process and all later interactions with TV.</li>
-      <li>MAC Address (Wired or Wireless). Necessary for Wake over LAN features. (Turning the TV on from deep sleep).
-      </li>
-    </ul>
-    On the same level in Settings as "Show network settings", you should find WoWLAN settings - make sure that it's
-    enabled if you want to use the Wake over Wireless LAN feature.
+<section id="overview" class="view">
+  <div class="d-flex align-items-center justify-content-between mb-3 gap-2 flex-wrap">
+    <div>
+      <h4 class="mb-0">Philips Android TV</h4>
+      <div class="text-muted small">Pair TVs and choose which apps and channels appear in HomeKit.</div>
+    </div>
+    <button id="addTv" type="button" class="btn btn-primary">Pair a new TV</button>
   </div>
 
-  <button class="startPairingProcess btn btn-primary center-it">Start Pairing Process</button>
-</div>
+  <div id="tvList" class="tv-list"></div>
 
-<div id="pairing" class="card card-body">
-  <h1>Pairing</h1>
-  <div>
-    To start the pairing process, be in front of the TV, and provide a TV's IPv4 Address.
+  <p id="emptyState" class="text-muted text-center py-4 mb-0" hidden>
+    No TVs yet. Turn your TV on, then click <strong>Pair a new TV</strong>.
+  </p>
+
+  <p class="text-muted small mt-3 mb-0">
+    Changes apply after restarting Homebridge (or this plugin's child bridge). More settings are below.
+  </p>
+</section>
+
+<section id="pairing" class="view" hidden>
+  <button type="button" class="btn btn-link px-0 back">&larr; Back</button>
+  <h4 id="pairingTitle">Pair a new TV</h4>
+
+  <div id="pairStep1">
+    <p class="text-muted">Turn the TV on. Its IP and MAC address are under <em>Settings → Network → View network settings</em>.</p>
+    <div class="mb-3">
+      <label for="tvName" class="form-label">Name in HomeKit</label>
+      <input id="tvName" class="form-control" placeholder="Living Room TV" autocomplete="off">
+    </div>
+    <div class="mb-3">
+      <label for="tvIp" class="form-label">IP address</label>
+      <input id="tvIp" class="form-control" placeholder="192.168.1.50" inputmode="decimal" autocomplete="off">
+    </div>
+    <div class="mb-3">
+      <label for="tvMac" class="form-label">MAC address <span class="text-muted">(optional, needed to turn the TV on from standby)</span></label>
+      <div class="input-group">
+        <input id="tvMac" class="form-control" placeholder="AA:BB:CC:DD:EE:FF" autocomplete="off">
+        <button id="detectMac" type="button" class="btn btn-outline-secondary">Detect</button>
+      </div>
+      <div class="form-text">Also enable <em>Switch on with Wi-Fi (WoWLAN)</em> in the TV's network settings.</div>
+    </div>
+    <button id="startPair" type="button" class="btn btn-primary">Show PIN on TV</button>
   </div>
-  <form>
-    <fieldset>
-      <legend>Basic Connection Parameters</legend>
-      <div>
-        <label for="name">Name (mandatory)</label>
-        <input type="text" id="name" class="form-control" placeholder="Living Room TV" />
-      </div>
-      <div>
-        <label for="ip">IPv4 Address (mandatory)</label>
-        <input type="text" id="ip" class="form-control" placeholder="192.168.0.123" />
-      </div>
-      <div>
-        <label for="mac">MAC Address</label>
-        <input type="text" id="mac" class="form-control" placeholder="FF:FB:DD:FF:CC:00" />
-      </div>
-    </fieldset>
-  </form>
-  <button id="startPair" type="button" class="btn btn-primary center-it">Start Pairing</button>
-</div>
 
-<div id="pairAuthentication" class="card">
-  <h1>Pairing Authentication</h1>
-  <div>
-    TV should show notification with PIN.
+  <div id="pairStep2" hidden>
+    <p>Enter the 4-digit PIN shown on the TV.</p>
+    <input id="pin" class="form-control form-control-lg pin-input mb-3" inputmode="numeric" maxlength="4" placeholder="0000" autocomplete="off">
+    <div class="d-flex gap-2">
+      <button id="grantPair" type="button" class="btn btn-primary">Pair</button>
+      <button id="resendPin" type="button" class="btn btn-outline-secondary">Show a new PIN</button>
+    </div>
   </div>
-  <form>
-    <fieldset>
-      <legend>Authentication</legend>
-      <div>
-        <label for="pin">PIN</label>
-        <input type="text" id="pin" class="form-control" inputmode="numeric" maxlength="4" placeholder="0000" />
+
+  <div id="pairStep3" hidden>
+    <div class="alert alert-success">Paired and saved.</div>
+    <p>Next, choose which apps and channels should appear as inputs in HomeKit.</p>
+    <div class="d-flex gap-2">
+      <button id="pairToPicker" type="button" class="btn btn-primary">Choose apps &amp; channels</button>
+      <button type="button" class="btn btn-outline-secondary back">Done</button>
+    </div>
+  </div>
+</section>
+
+<section id="picker" class="view" hidden>
+  <button type="button" class="btn btn-link px-0 back">&larr; Back</button>
+  <h4 id="pickerTitle">Apps &amp; channels</h4>
+  <div id="pickerLoading" class="text-muted py-4">Reading apps and channels from the TV…</div>
+
+  <div id="pickerBody" hidden>
+    <h5 class="mt-3">Apps</h5>
+    <div id="appList" class="check-grid"></div>
+
+    <h5 class="mt-4">Channels</h5>
+    <div class="mb-2">
+      <div class="form-check">
+        <input class="form-check-input" type="radio" name="channelMode" id="modeNone" value="none">
+        <label class="form-check-label" for="modeNone">No channels</label>
       </div>
-    </fieldset>
-  </form>
-  <button id="pairAuthenticationButton" type="button" class="btn btn-primary center-it">Authenticate</button>
-</div>
+      <div class="form-check">
+        <input class="form-check-input" type="radio" name="channelMode" id="modeFavorites" value="favorites">
+        <label class="form-check-label" for="modeFavorites">A favourites list from the TV</label>
+      </div>
+      <div class="form-check">
+        <input class="form-check-input" type="radio" name="channelMode" id="modePick" value="pick">
+        <label class="form-check-label" for="modePick">Pick channels</label>
+      </div>
+      <div class="form-check">
+        <input class="form-check-input" type="radio" name="channelMode" id="modeAll" value="all">
+        <label class="form-check-label" for="modeAll">All channels</label>
+      </div>
+    </div>
 
-<div id="pairSuccess" class="card">
-  <h1>Pairing Complete</h1>
-  <p>The credentials below have been saved to your Homebridge config. Restart Homebridge to apply them.</p>
-  <div>API Login</div>
-  <code id="login"></code>
+    <div id="favoritesPanel" class="channel-panel" hidden>
+      <select id="favoriteList" class="form-select"></select>
+      <div class="form-text">Edit favourites on the TV; changes are picked up when Homebridge restarts.</div>
+    </div>
 
-  <div>API Password</div>
-  <code id="password"></code>
-</div>
+    <div id="pickPanel" class="channel-panel" hidden>
+      <input id="channelSearch" class="form-control mb-2" placeholder="Search channels" autocomplete="off">
+      <div id="channelList" class="channel-list"></div>
+    </div>
 
-<div id="config" class="card">
-  <h1>Configuration Editor</h1>
-  <button class="startPairingProcess btn btn-primary center-it">Re pair TV</button>
-</div>
+    <div id="allPanel" class="channel-panel" hidden>
+      <div class="form-text">Every channel on the TV.</div>
+    </div>
+
+    <div id="inputCount" class="small mt-3"></div>
+
+    <div class="d-flex gap-2 mt-3">
+      <button id="savePicker" type="button" class="btn btn-primary">Save</button>
+      <button type="button" class="btn btn-outline-secondary back">Cancel</button>
+    </div>
+  </div>
+</section>
 
 <script src="js/main.js"></script>

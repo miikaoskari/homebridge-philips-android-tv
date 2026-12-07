@@ -1,15 +1,74 @@
-.card {
-    padding: 20px;
+.view {
+  padding: 4px 0 16px;
 }
 
-#welcome {
-    text-align: center;
+.tv-list {
+  display: grid;
+  gap: 12px;
 }
 
-h1 {
-    font-size: 1.5rem;
+.tv-card .card-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
-h2 {
-    font-size: 1.2rem;
+.tv-card .tv-meta {
+  min-width: 0;
+}
+
+.tv-card .tv-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: var(--bs-secondary, #6c757d);
+  vertical-align: middle;
+}
+
+.status-on .status-dot { background: var(--bs-success, #198754); }
+.status-standby .status-dot { background: var(--bs-warning, #ffc107); }
+.status-offline .status-dot,
+.status-unauthorized .status-dot,
+.status-unpaired .status-dot { background: var(--bs-danger, #dc3545); }
+
+.pin-input {
+  max-width: 160px;
+  letter-spacing: 0.5em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 4px 16px;
+}
+
+.channel-panel {
+  margin: 0 0 0 24px;
+}
+
+.channel-list {
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.3));
+  border-radius: 6px;
+  padding: 4px 12px;
+}
+
+.channel-list .preset {
+  display: inline-block;
+  min-width: 3em;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
 }

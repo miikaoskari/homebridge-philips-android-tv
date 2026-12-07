@@ -278,6 +278,19 @@ export class PhilipsTVClient {
     return new Set((response.channels ?? []).map(channel => String(channel.ccid)));
   }
 
+  /**
+   * The user-editable favourites lists ("Favourites 1" etc.) with the number of channels in each.
+   */
+  async getFavoriteLists(): Promise<{ id: string; name: string; count: number }[]> {
+    const db = await this.request<{ favoriteLists?: { id: string; name?: string; modifiable?: boolean }[] }>('GET', 'channeldb/tv');
+    const lists = (db.favoriteLists ?? []).filter(list => list.modifiable !== false);
+    return Promise.all(lists.map(async list => ({
+      id: list.id,
+      name: list.name ?? `Favourites ${list.id}`,
+      count: (await this.getFavoriteChannelIds(list.id)).size,
+    })));
+  }
+
   getCurrentChannel(): Promise<CurrentChannel> {
     return this.request('GET', 'activities/tv');
   }
