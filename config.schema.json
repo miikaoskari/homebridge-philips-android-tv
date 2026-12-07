@@ -26,7 +26,7 @@
               "type": "string",
               "description": "The HomeKit name of your TV.",
               "minLength": 1,
-              "default": "Living Room TV"
+              "placeholder": "Living Room TV"
             },
             "ip": {
               "title": "IP Address",
@@ -66,13 +66,11 @@
                 "includeAll": {
                   "title": "Use all channels from the TV",
                   "description": "HomeKit supports at most 90 inputs per TV; extra channels are ignored.",
-                  "type": "boolean",
-                  "default": false
+                  "type": "boolean"
                 },
                 "useFavorites": {
                   "title": "Use a favorites list from the TV",
                   "type": "boolean",
-                  "default": false,
                   "condition": {
                     "functionBody": "return !model.tvs[arrayIndices]?.channels?.includeAll;"
                   }
@@ -80,10 +78,10 @@
                 "favoriteListId": {
                   "title": "Favorites list ID",
                   "type": "string",
-                  "default": "1",
                   "condition": {
                     "functionBody": "const c = model.tvs[arrayIndices]?.channels; return !c?.includeAll && c?.useFavorites === true;"
-                  }
+                  },
+                  "placeholder": "1"
                 },
                 "channels": {
                   "title": "Channel names",
@@ -101,30 +99,26 @@
             "alternativePlayPause": {
               "title": "Alternate Play and Pause",
               "description": "Send Play and Pause alternately instead of PlayPause. Required by some TV models.",
-              "type": "boolean",
-              "default": false
+              "type": "boolean"
             },
             "dedicatedMuteSwitch": {
               "title": "Add a Mute switch",
               "description": "Adds a separate Switch accessory that mutes the TV. Useful in scenes.",
-              "type": "boolean",
-              "default": false
+              "type": "boolean"
             },
             "dedicatedVolumeLightbulb": {
               "title": "Add a Volume lightbulb",
               "description": "Adds a separate Lightbulb accessory whose brightness controls the TV volume. Useful in scenes.",
-              "type": "boolean",
-              "default": false
+              "type": "boolean"
             },
             "ambilight": {
               "title": "Add an Ambilight light",
               "description": "Adds a separate Lightbulb accessory that turns Ambilight on and off and sets its brightness.",
-              "type": "boolean",
-              "default": false
+              "type": "boolean"
             },
             "ambilightStyles": {
               "title": "Ambilight styles",
-              "description": "Each selected style becomes a switch on the Ambilight light.",
+              "description": "Each selected style becomes a switch on the Ambilight light. If none are selected, Standard, Natural, Colora, Hot Lava and Warm White are used.",
               "type": "array",
               "uniqueItems": true,
               "items": {
@@ -150,13 +144,6 @@
                   "FOLLOW_COLOR:PTA_LOUNGE"
                 ]
               },
-              "default": [
-                "FOLLOW_VIDEO:STANDARD",
-                "FOLLOW_VIDEO:NATURAL",
-                "FOLLOW_AUDIO:ENERGY_ADAPTIVE_COLORS",
-                "FOLLOW_COLOR:HOT_LAVA",
-                "FOLLOW_COLOR:ISF"
-              ],
               "condition": {
                 "functionBody": "return model.tvs[arrayIndices]?.ambilight === true;"
               }

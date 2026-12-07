@@ -49,9 +49,14 @@ function findTV(config, key, fallbackIndex) {
 
 /**
  * Upgrades settings written by older versions: `macAddress` became `mac`, and some booleans were stored as strings.
+ * Also removes blank TV entries (no IP and no credentials) that earlier versions of the settings form could add.
+ * Returns the number of blank entries removed, or -1 if nothing changed.
  */
 function migrate(config) {
   let changed = false;
+  const before = config.tvs.length;
+  config.tvs = config.tvs.filter(tv => tv && (tv.ip || tv.apiUser || tv.apiPass));
+  const removed = before - config.tvs.length;
   for (const tv of config.tvs) {
     if (tv.macAddress && !tv.mac) {
       tv.mac = tv.macAddress;
@@ -69,17 +74,24 @@ function migrate(config) {
       }
     }
   }
-  return changed;
+  return changed || removed > 0 ? removed : -1;
 }
 
 // ---- Views ----
 
+let schemaFormVisible = false;
+
 function show(view) {
   document.querySelectorAll('.view').forEach(section => (section.hidden = section.id !== view));
-  if (view === 'overview') {
-    homebridge.showSchemaForm();
-  } else {
-    homebridge.hideSchemaForm();
+  // Only toggle the settings form when its visibility actually changes; re-showing it rebuilds the form.
+  const wantForm = view === 'overview';
+  if (wantForm !== schemaFormVisible) {
+    schemaFormVisible = wantForm;
+    if (wantForm) {
+      homebridge.showSchemaForm();
+    } else {
+      homebridge.hideSchemaForm();
+    }
   }
   window.scrollTo(0, 0);
 }
@@ -450,9 +462,13 @@ $('#savePicker').addEventListener('click', async () => {
 
 (async () => {
   const config = await readConfig();
-  if (migrate(config)) {
+  const removed = migrate(config);
+  if (removed >= 0) {
     // Not saved automatically: the user sees the upgraded values in the form and saves when ready.
     await homebridge.updatePluginConfig([config]);
+    if (removed > 0) {
+      homebridge.toast.info(`Removed ${removed} empty TV entr${removed === 1 ? 'y' : 'ies'}. Click Save to keep this.`, 'Philips Android TV');
+    }
   }
   showOverview();
 })();
